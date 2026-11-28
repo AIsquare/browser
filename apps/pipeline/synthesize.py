@@ -714,48 +714,128 @@ def infer_topic(conn, doc_ids=None):
 # Prompt
 # ----------------------------------------------------------------------
 
-def build_user_prompt(topic: str, selected: dict, manifests: list[dict]) -> str:
+
+def build_user_prompt(
+    topic: str,
+    selected: dict,
+    manifests: list[dict]
+) -> str:
+
     intent = selected.get('intent', 'deep_dive')
 
-    lines = [f"# Topic\n\n{topic}\n"]
-    lines.append(f"# Intent\n\n{intent}\n")
+    lines = [
+        f"# Topic\n\n{topic}\n",
+        f"# Intent\n\n{intent}\n"
+    ]
 
-    # Source manifest summary — so the LLM knows what each source is
+    # --------------------------------------------------
+    # 1. Source manifest summary
+    # --------------------------------------------------
     if manifests:
         lines.append("# Source manifest\n")
+
         for m in manifests:
             ident = m.get('identity', {})
             contrib = m.get('contribution', {})
-            q = m.get('quality', {})
+            quality = m.get('quality', {})
+
             lines.append(
                 f"- {m['url']}\n"
                 f"    type={ident.get('source_type', '?')} "
                 f"role={contrib.get('role', '?')} "
                 f"angle={ident.get('angle', '?')} "
-                f"authority={q.get('authority', '?')} "
-                f"depth={q.get('depth', '?')}"
+                f"authority={quality.get('authority', '?')} "
+                f"depth={quality.get('depth', '?')}"
             )
+
         lines.append("")
 
+    # --------------------------------------------------
+    # 2. Selected sections and atoms
+    # --------------------------------------------------
     lines.append("# Sections and atoms\n")
 
     for section in selected.get('sections', []):
         title = section['title']
-        marker = " [STANDALONE]" if section.get('standalone') else ""
+
+        marker = (
+            " [STANDALONE]"
+            if section.get('standalone')
+            else ""
+        )
+
         lines.append(f"\n## {title}{marker}\n")
-        
-        images_added = False
-        for a in section.get('atoms', []):
-            url = a.get('source_url', '')
-            lines.append(f"- [{a['atom_id']}] (from {url}) {a['text']}")
-            
-            # Add images to the prompt if the document has any
-            if not images_added and a.get('images'):
-                lines.append("\n### Available Images for this section")
-                for img in a['images']:
-                    lines.append(f"- ![{img['alt']}]({img['url']})")
-                images_added = True
-                
+
+        for atom in section.get('atoms', []):
+
+            url = atom.get('source_url', '')
+
+            # Add the source atom.
+            lines.append(
+                f"- [{atom['atom_id']}] "
+                f"(from {url}) {atom['text']}"
+            )
+
+            # --------------------------------------------------
+            # 3. Attach images to their associated atoms
+            # --------------------------------------------------
+            for img in atom.get('images', []):
+
+                image_url = img.get('url')
+
+                if not image_url:
+                    continue
+
+                image_alt = img.get('alt', '')
+                relationship = img.get(
+                    'relationship',
+                    'associated_with_block'
+                )
+                placement = img.get(
+                    'placement',
+                    'near_associated_content'
+                )
+
+                lines.append(
+                    "\n  [ASSOCIATED SOURCE IMAGE]"
+                    f"\n  URL: {image_url}"
+                    f"\n  Alt text: {image_alt}"
+                    f"\n  Relationship: {relationship}"
+                    f"\n  Suggested placement: {placement}"
+                )
+
+    # --------------------------------------------------
+    # 4. Image preservation instructions
+    # --------------------------------------------------
+    lines.append("""
+# Image and Visual Content Preservation
+
+The selected source atoms may contain images associated with
+their original document content.
+
+These images are part of the source material.
+
+Follow these rules:
+
+1. Preserve relevant images associated with selected source atoms.
+2. Maintain the original document's reading order as closely as possible.
+3. Place images near the explanations or concepts they illustrate.
+4. Use captions, alt text and source context to understand their relevance.
+5. An image does not require an explicit figure-number reference
+   in the paragraph to be relevant.
+6. Do not move images into unrelated sections.
+7. Do not invent, modify or substitute image URLs.
+8. Do not duplicate the same image in the article.
+9. Preserve original captions and alt text where available.
+10. Exclude images unrelated to the selected research scope.
+
+When including an image, use Markdown:
+
+![Original caption or alt text](original_image_url)
+
+Do not output image references as ordinary prose.
+""")
+
     return "\n".join(lines)
 
 

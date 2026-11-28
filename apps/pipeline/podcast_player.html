@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Interactive Research Podcast — Brick 2 Player</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 760px; margin: 32px auto; padding: 0 16px; color: #111; }
+    .controls { display: flex; gap: 10px; align-items: center; margin: 16px 0; }
+    button { padding: 10px 16px; border: 1px solid #ccc; border-radius: 8px; cursor: pointer; background: #fff; font-size: 14px; }
+    button.primary { background: #111; color: #fff; border-color: #111; }
+    .cursor-box { background: #f5f5f7; padding: 12px 14px; border-radius: 8px; font-family: monospace; font-size: 13px; margin-bottom: 16px; }
+    .seg { padding: 10px 12px; border-radius: 8px; margin-bottom: 8px; border: 1px solid #e5e5e5; }
+    .seg.active { background: #e8f1ff; border-color: #3186ff; }
+    .speaker { font-weight: 600; font-size: 12px; text-transform: uppercase; color: #555; }
+  </style>
+</head>
+<body>
+  <h2 id="title">Loading episode...</h2>
+
+  <div class="controls">
+    <button id="playBtn" class="primary">Play</button>
+    <button id="pauseBtn">Pause &amp; Save Cursor</button>
+    <button id="resumeBtn">Resume Exact Cursor</button>
+  </div>
+
+  <div class="cursor-box" id="cursorBox">Cursor: not started</div>
+  <div id="transcript"></div>
+
+  <script>
+    const EPISODE_ID = "kv_cache_01";
+    const PROVIDER = "cartesia";
+
+    let manifest = null;
+    let currentIdx = 0;
+    let savedCursor = null;
+
+    // Two audio elements: active + preloaded next segment for gapless handoff
+    const audio = new Audio();
+    const preloader = new Audio();
+    preloader.preload = "auto";
+
+    function renderTranscript() {
+      const container = document.getElementById("transcript");
+      container.innerHTML = manifest.segments.map((s, idx) => `
+        <div class="seg ${idx === currentIdx ? "active" : ""}" id="seg-${idx}">
+          <div class="speaker">${s.speaker_id} &middot; ${s.segment_id} (${s.article_section_id})</div>
+          <div>${s.dialogue_text}</div>
+        </div>
+      `).join("");
+    }
+
+    function updateCursorDisplay(stateLabel) {
+      const seg = manifest.segments[currentIdx];
+      const offsetMs = Math.round((audio.currentTime || 0) * 1000);
+      document.getElementById("cursorBox").textContent =
+        `State: ${stateLabel} | segment_id: ${seg.segment_id} | speaker: ${seg.speaker_id} | offset_ms: ${offsetMs}`;
+    }
+
+    function preloadNext(idx) {
+      if (idx + 1 < manifest.segments.length) {
+        preloader.src = manifest.segments[idx + 1].audio_url;
+        preloader.load();
+      }
+    }
+
+    function playSegment(idx, offsetSec = 0) {
+      if (idx >= manifest.segments.length) {
+        updateCursorDisplay("FINISHED");
+        return;
+      }
+      currentIdx = idx;
+      const seg = manifest.segments[idx];
+      audio.src = seg.audio_url;
+      audio.currentTime = offsetSec;
+      audio.play();
+      preloadNext(idx);
+      renderTranscript();
+      updateCursorDisplay("PLAYING");
+    }
+
+    audio.addEventListener("timeupdate", () => {
+      if (!audio.paused) updateCursorDisplay("PLAYING");
+    });
+
+    audio.addEventListener("ended", () => {
+      playSegment(currentIdx + 1, 0);
+    });
+
+    document.getElementById("playBtn").onclick = () => {
+      playSegment(0, 0);
+    };
+
+    document.getElementById("pauseBtn").onclick = () => {
+      const t0 = performance.now();
+      audio.pause();
+      const pauseMs = (performance.now() - t0).toFixed(2);
+      const seg = manifest.segments[currentIdx];
+      savedCursor = {
+        episode_id: manifest.episode_id,
+        segment_idx: currentIdx,
+        segment_id: seg.segment_id,
+        speaker_id: seg.speaker_id,
+        offset_ms: Math.round(audio.currentTime * 1000),
+        segment_summary: seg.segment_summary,
+      };
+      console.log("Saved cursor:", savedCursor);
+      updateCursorDisplay(`PAUSED in ${pauseMs}ms`);
+    };
+
+    document.getElementById("resumeBtn").onclick = () => {
+      if (!savedCursor) return;
+      playSegment(savedCursor.segment_idx, savedCursor.offset_ms / 1000);
+    };
+
+    async function init() {
+      const res = await fetch(`/podcast/episodes/${EPISODE_ID}/manifest?provider=${PROVIDER}`);
+      manifest = await res.json();
+      document.getElementById("title").textContent = `${manifest.title} (${manifest.tts_provider})`;
+      renderTranscript();
+      preloadNext(-1); // Preload seg_001 before Play is clicked
+    }
+
+    init();
+  </script>
+</body>
+</html>

@@ -582,6 +582,15 @@ def extract_blocks(root: Tag, base_url: str) -> list[dict]:
             continue
 
         parent = el.parent
+        if parent and parent.name in (
+            'li', 'td', 'th', 'blockquote', 'pre', 'table', 'figure'
+        ):
+            continue
+
+        # Images inside paragraphs are already captured by the paragraph block.
+        if el.name == 'img' and parent and parent.name == 'p':
+            continue
+
         if parent and parent.name in ('li', 'td', 'th', 'blockquote', 'pre', 'table', 'figure'):
             continue
 
@@ -639,10 +648,25 @@ def extract_blocks(root: Tag, base_url: str) -> list[dict]:
             if md:
                 blocks.append({'type': 'table', 'markdown': md})
 
-        elif el.name == 'img':
-            img = extract_image(el, base_url)
-            if img:
-                blocks.append({'type': 'image', **img})
+        elif el.name == 'figure':
+            images = [
+                extract_image(img, base_url)
+                for img in el.find_all('img')
+            ]
+            images = [img for img in images if img]
+
+            caption_tag = el.find('figcaption')
+            caption = (
+                clean_text(caption_tag.get_text(' ', strip=True))
+                if caption_tag else ''
+            )
+
+            if images:
+                blocks.append({
+                    'type': 'figure',
+                    'images': images,
+                    'caption': caption,
+                })
 
     return blocks
 
@@ -665,25 +689,41 @@ def blocks_to_markdown(blocks: list[dict]) -> str:
     out = []
     for b in blocks:
         t = b['type']
+
         if t == 'heading':
             out.append(f"{'#' * b['level']} {b['text']}")
+
         elif t == 'paragraph':
             if b.get('text'):
                 out.append(b['text'])
             for img in b.get('images', []):
                 out.append(f"![{img['alt']}]({img['src']})")
+
         elif t == 'list':
             for i, item in enumerate(b['items'], 1):
                 out.append(f"{i}. {item}" if b['ordered'] else f"- {item}")
+
         elif t == 'blockquote':
             out.append(f"> {b['text']}")
+
         elif t == 'code':
             fence = '~~~' if '```' in b['text'] else '```'
             out.append(f"{fence}{b.get('language','')}\n{b['text']}\n{fence}")
+
         elif t == 'table':
             out.append(b['markdown'])
+
+        # ADD THE FIGURE BRANCH HERE
+        elif t == 'figure':
+            for img in b.get('images', []):
+                out.append(f"![{img['alt']}]({img['src']})")
+
+            if b.get('caption'):
+                out.append(f"*{b['caption']}*")
+
         elif t == 'image':
             out.append(f"![{b['alt']}]({b['src']})")
+
     return '\n\n'.join(out)
 
 

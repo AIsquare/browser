@@ -65,16 +65,89 @@ def load_doc_id_map(conn) -> dict[str, str]:
     return {r['source_url']: r['doc_id'] for r in rows}
 
 
+
 def load_atoms_for_doc(conn, doc_id: str) -> list[dict]:
+    """
+    Load document atoms and associate images with their source blocks.
+
+    Images are attached to the first atom belonging to a block,
+    preventing duplication when a block produces multiple atoms.
+    """
+
     rows = conn.execute("""
-        SELECT a.atom_id, a.text, a.char_start, a.char_end, a.atom_type,
-               d.source_url
+        SELECT
+            a.atom_id,
+            a.text,
+            a.char_start,
+            a.char_end,
+            a.atom_type,
+            a.order_index,
+            a.block_id,
+            d.source_url,
+            i.url AS image_url,
+            i.alt AS image_alt
         FROM atoms a
-        JOIN documents d ON d.doc_id = a.doc_id
+        JOIN documents d
+            ON d.doc_id = a.doc_id
+        LEFT JOIN images i
+            ON i.block_id = a.block_id
         WHERE a.doc_id = %s
         ORDER BY a.order_index
     """, (doc_id,)).fetchall()
-    return [dict(r) for r in rows]
+
+    atoms_by_id = {}
+
+    for r in rows:
+        atom_id = r["atom_id"]
+
+        if atom_id not in atoms_by_id:
+            atoms_by_id[atom_id] = {
+                "atom_id": atom_id,
+                "text": r["text"],
+                "char_start": r["char_start"],
+                "char_end": r["char_end"],
+                "atom_type": r["atom_type"],
+                "order_index": r["order_index"],
+                "block_id": r["block_id"],
+                "source_url": r["source_url"],
+                "images": []
+            }
+
+        # Attach all distinct images associated with this block.
+        image_url = r["image_url"]
+
+        if image_url:
+            existing_urls = {
+                img["url"]
+                for img in atoms_by_id[atom_id]["images"]
+            }
+
+            if image_url not in existing_urls:
+                atoms_by_id[atom_id]["images"].append({
+                    "url": image_url,
+                    "alt": r["image_alt"] or "",
+                    "relationship": "associated_with_block",
+                    "placement": "near_associated_content"
+                })
+
+    atoms = list(atoms_by_id.values())
+
+    # Attach images only to the first atom of each block.
+    seen_blocks = set()
+
+    for atom in atoms:
+        block_id = atom.get("block_id")
+
+        if block_id is None:
+            continue
+
+        if block_id in seen_blocks:
+            atom["images"] = []
+        else:
+            seen_blocks.add(block_id)
+
+    return atoms
+
 
 def load_images_for_doc(conn, doc_id: str) -> list[dict]:
     rows = conn.execute("""

@@ -28,7 +28,8 @@ from rq.exceptions import NoSuchJobError
 from rq.job import Job
 
 from db import connect, connect_signal
-
+from podcast_routes import router as podcast_router
+app.include_router(podcast_router)
 
 def utcnow() -> str:
     return datetime.now(timezone.utc).isoformat(timespec='seconds')
