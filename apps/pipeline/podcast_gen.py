@@ -25,9 +25,9 @@ langfuse = get_client()
 # ============================================================
 # 1. Config — edit these and run `python .\podcast_gen.py`
 # ============================================================
-EPISODE_ID = "kv_cache_01"
+EPISODE_ID = "kv_cache_02"
 TTS_PROVIDER = "cartesia"  # "cartesia" or "elevenlabs"
-N_TURNS = 10
+N_TURNS = 14
 VOICE_MODEL = os.getenv("VOICE_MODEL", "meta-llama/Llama-3.3-70B-Instruct-Turbo")
 EPISODES_ROOT = Path("data/episodes")
 
@@ -82,7 +82,13 @@ class TTSProvider(ABC):
         ...
 
     @abstractmethod
-    def synthesize(self, text: str, speaker_id: str, out_path: Path) -> None:
+    def synthesize(
+        self,
+        text: str,
+        speaker_id: str,
+        out_path: Path,
+        emotion: str = "neutral",
+    ) -> None:
         ...
 
     def close(self) -> None:
@@ -111,12 +117,20 @@ class CartesiaTTS(TTSProvider):
     def voice_for(self, speaker_id: str) -> str:
         return self.voices[speaker_id]
 
-    def synthesize(self, text: str, speaker_id: str, out_path: Path) -> None:
+    def synthesize(
+        self,
+        text: str,
+        speaker_id: str,
+        out_path: Path,
+        emotion: str = "neutral",
+    ) -> None:
+        speed = 1.02 if speaker_id == "host_a" else 1.06
         response = self._client.tts.generate(
             model_id=self.model_id,
             transcript=text,
             voice=self.voice_for(speaker_id),
             locale="en",
+            generation_config={"speed": speed, "emotion": emotion},
             output_format={
                 "container": "mp3",
                 "sample_rate": 44100,
@@ -151,7 +165,13 @@ class ElevenLabsTTS(TTSProvider):
     def voice_for(self, speaker_id: str) -> str:
         return self.voices[speaker_id]
 
-    def synthesize(self, text: str, speaker_id: str, out_path: Path) -> None:
+    def synthesize(
+        self,
+        text: str,
+        speaker_id: str,
+        out_path: Path,
+        emotion: str = "neutral",
+    ) -> None:
         audio_iter = self._client.text_to_speech.convert(
             voice_id=self.voice_for(speaker_id),
             model_id=self.model_id,
@@ -297,7 +317,12 @@ def main():
                 total_chars += chars
 
                 t0 = time.perf_counter()
-                tts.synthesize(text=text, speaker_id=seg["speaker_id"], out_path=out_path)
+                tts.synthesize(
+                    text=text,
+                    speaker_id=seg["speaker_id"],
+                    out_path=out_path,
+                    emotion=seg.get("emotion", "neutral"),
+                )
                 gen_ms = round((time.perf_counter() - t0) * 1000, 1)
                 total_tts_ms += gen_ms
 
