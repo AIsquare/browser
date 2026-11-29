@@ -4,6 +4,9 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+SKIP_EVAL_SECTIONS = {"sources", "references", "further reading", "bibliography"}
+
+
 def evaluate_article(article_md: str, manifests: list[dict], atoms_by_source: dict) -> dict:
     if not isinstance(article_md, str) or not article_md.strip():
         return {
@@ -28,6 +31,8 @@ def evaluate_article(article_md: str, manifests: list[dict], atoms_by_source: di
         body = parts[i + 1].strip()
         
         if not body: continue
+        if title.strip().lower() in SKIP_EVAL_SECTIONS:
+            continue
 
         # Deterministic Code Check
         heading_lower = title.lower()

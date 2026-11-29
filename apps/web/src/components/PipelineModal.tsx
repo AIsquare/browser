@@ -15,6 +15,7 @@ import {
   ChevronDown
 } from 'lucide-react';
 import { ResearchCard } from '../types';
+import { PodcastPlayer } from './podcastPlayer';
 
 interface PipelineModalProps {
   key?: string;
@@ -26,11 +27,31 @@ interface PipelineModalProps {
 
 interface PipelineJobStatus {
   job_id: string;
-  status: 'queued' | 'started' | 'finished' | 'failed';
+  status: 'queued' | 'started' | 'finished' | 'failed' | 'needs_input' | 'needs_sources';
   progress: number;
   stage: string | null;
   article_id?: string | null;
   error?: string | null;
+  message?: string | null;
+  options?: string[];
+  sources?: PipelineSourceBreakdown[];
+  evidence?: PipelineEvidenceGroup[];
+}
+
+interface PipelineSourceBreakdown {
+  title: string | null;
+  url: string | null;
+  bucket: string;
+  depth_score?: number | null;
+}
+
+interface PipelineEvidenceGroup {
+  group: string;
+  articles: {
+    title: string;
+    url: string;
+    angle: string;
+  }[];
 }
 
 interface ArticleData {
@@ -104,6 +125,32 @@ export function PipelineModal({ isOpen, onClose, cards, searchQuery }: PipelineM
     }
   };
 
+  const handleResumeSynthesis = async (userChoice: string) => {
+    if (!jobId) return;
+
+    setIsSubmitting(true);
+    setErrorMessage(null);
+    try {
+      const res = await fetch(`/api/pipeline/jobs/${jobId}/resume`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ choice: userChoice }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || data.detail || `HTTP ${res.status}`);
+      }
+
+      setJobStatus(null);
+      startPolling(jobId);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMessage(msg);
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
   const startPolling = (id: string) => {
     if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
     pollFailureCountRef.current = 0;
@@ -128,7 +175,9 @@ export function PipelineModal({ isOpen, onClose, cards, searchQuery }: PipelineM
         const data: PipelineJobStatus = await res.json();
         setJobStatus(data);
 
-        if (data.status === 'finished') {
+        if (data.status === 'needs_input') {
+          if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
+        } else if (data.status === 'finished') {
           if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
           if (data.article_id) {
             fetchArticle(data.article_id);
@@ -138,6 +187,10 @@ export function PipelineModal({ isOpen, onClose, cards, searchQuery }: PipelineM
         } else if (data.status === 'failed') {
           if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
           setErrorMessage(data.error || 'Synthesis process failed.');
+        } else if (data.status === 'needs_sources') {
+          if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
+          setErrorMessage(data.message || 'Add sources that match the requested topic.');
+          setJobId(null);
         }
       } catch (err) {
         recordPollingFailure(err instanceof Error ? err.message : String(err));
@@ -501,39 +554,96 @@ export function PipelineModal({ isOpen, onClose, cards, searchQuery }: PipelineM
                     </pre>
                   )}
                 </div>
+                <PodcastPlayer episodeId={article.article_id} />
               </div>
             ) : jobId ? (
-              /* Ongoing Generation State with Sleek Minimalist Progress */
-              <div className="py-12 px-6 max-w-xl mx-auto space-y-6 text-center">
-                <div className="w-12 h-12 rounded-2xl bg-slate-900 text-white flex items-center justify-center mx-auto shadow-md">
-                  <Loader2 className="w-6 h-6 animate-spin" />
-                </div>
-
-                <div className="space-y-2">
-                  <h3 className="text-lg font-bold text-slate-900">
-                    {getFriendlyProgressMessage()}
-                  </h3>
-                  <p className="text-xs text-slate-500">
-                    Cross-referencing {cards.length} documents and composing a unified briefing.
-                  </p>
-                </div>
-
-                {/* Sleek Progress Bar */}
-                <div className="space-y-1.5">
-                  <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden border border-slate-200">
-                    <motion.div
-                      className="h-full bg-slate-900 rounded-full"
-                      initial={{ width: '8%' }}
-                      animate={{ width: `${Math.max(10, Math.min(100, jobStatus?.progress ?? 15))}%` }}
-                      transition={{ duration: 0.5, ease: 'easeOut' }}
-                    />
+              jobStatus?.status === 'needs_input' ? (
+                <div className="py-10 px-6 max-w-xl mx-auto space-y-5">
+                  <div className="space-y-2 text-center">
+                    <h3 className="text-lg font-bold text-slate-900">What are you trying to achieve?</h3>
+                    <p className="text-sm text-slate-600">{jobStatus.message}</p>
                   </div>
-                  <div className="flex items-center justify-between text-[11px] font-mono text-slate-400">
-                    <span>Synthesizing</span>
-                    <span>{jobStatus?.progress ?? 15}%</span>
+                  {jobStatus.evidence && jobStatus.evidence.length > 0 && (
+                    <div className="mb-4 rounded-lg border border-gray-200 bg-gray-50 p-3 text-left text-xs">
+                      {jobStatus.evidence.map((group) => (
+                        <div key={group.group} className="mb-2 last:mb-0">
+                          <div className="font-semibold text-gray-700">{group.group}</div>
+                          <ul className="mt-1 space-y-1">
+                            {group.articles.map((article, index) => (
+                              <li
+                                key={`${article.url || group.group}-${index}`}
+                                className="truncate text-gray-600"
+                              >
+                                {article.url.startsWith('http://') || article.url.startsWith('https://') ? (
+                                  <a
+                                    href={article.url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="underline hover:text-gray-900"
+                                  >
+                                    {article.title}
+                                  </a>
+                                ) : (
+                                  article.title
+                                )}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <div className="space-y-2">
+                    {(jobStatus.options || []).map((option) => (
+                      <button
+                        key={option}
+                        onClick={() => handleResumeSynthesis(option)}
+                        disabled={isSubmitting}
+                        className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-left text-sm text-slate-700 hover:border-slate-400 hover:bg-slate-50 disabled:opacity-50 transition-colors"
+                      >
+                        {option}
+                      </button>
+                    ))}
+                  </div>
+                  {isSubmitting && (
+                    <p className="flex items-center justify-center gap-2 text-xs text-slate-500">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      Resuming synthesis...
+                    </p>
+                  )}
+                </div>
+              ) : (
+                /* Ongoing Generation State with Sleek Minimalist Progress */
+                <div className="py-12 px-6 max-w-xl mx-auto space-y-6 text-center">
+                  <div className="w-12 h-12 rounded-2xl bg-slate-900 text-white flex items-center justify-center mx-auto shadow-md">
+                    <Loader2 className="w-6 h-6 animate-spin" />
+                  </div>
+
+                  <div className="space-y-2">
+                    <h3 className="text-lg font-bold text-slate-900">
+                      {getFriendlyProgressMessage()}
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Cross-referencing {cards.length} documents and composing a unified briefing.
+                    </p>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden border border-slate-200">
+                      <motion.div
+                        className="h-full bg-slate-900 rounded-full"
+                        initial={{ width: '8%' }}
+                        animate={{ width: `${Math.max(10, Math.min(100, jobStatus?.progress ?? 15))}%` }}
+                        transition={{ duration: 0.5, ease: 'easeOut' }}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] font-mono text-slate-400">
+                      <span>Synthesizing</span>
+                      <span>{jobStatus?.progress ?? 15}%</span>
+                    </div>
                   </div>
                 </div>
-              </div>
+              )
             ) : (
               /* Pre-Launch Source Review */
               <div className="space-y-4 max-w-2xl mx-auto py-2">

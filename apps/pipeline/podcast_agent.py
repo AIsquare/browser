@@ -8,7 +8,9 @@ Run as live worker for browser/demo integration tomorrow:
   python .\podcast_agent.py dev
 """
 
+import asyncio
 import json
+import logging
 import os
 from pathlib import Path
 
@@ -17,6 +19,8 @@ from livekit.agents import Agent, AgentServer, AgentSession, JobContext, cli
 from livekit.plugins import cartesia, openai, silero
 
 load_dotenv()
+
+logger = logging.getLogger(__name__)
 
 EPISODES_ROOT = Path("data/episodes")
 DEFAULT_EPISODE_ID = "kv_cache_01"
@@ -33,9 +37,14 @@ def build_host_instructions(episode_id: str, cursor: dict) -> str:
     )
     seg_id = cursor.get("segment_id", "intro")
     seg_summary = cursor.get("segment_summary", "the beginning of the episode")
+    recent_dialogue = cursor.get("recent_dialogue", "")
+    if not isinstance(recent_dialogue, str):
+        recent_dialogue = ""
 
     return f"""You are Host A of an interactive technical research podcast.
 The listener just paused the episode at segment `{seg_id}` (where you were discussing: {seg_summary}) to ask a live question.
+Recent verbatim dialogue from the episode:
+{recent_dialogue or "(not provided)"}
 
 Voice style rules:
 - Speak naturally for the ear, not the eye (no bullet points, no markdown, no URLs).
@@ -48,11 +57,13 @@ Voice style rules:
 """
 
 
-server = AgentServer()
+server = AgentServer(num_idle_processes=1)
 
 
 @server.rtc_session()
 async def entrypoint(ctx: JobContext):
+    await ctx.connect()
+
     # Parse episode cursor passed via room metadata (falls back to DEFAULT_EPISODE_ID in console mode)
     cursor = {}
     if ctx.room and ctx.room.metadata:
@@ -62,6 +73,7 @@ async def entrypoint(ctx: JobContext):
             cursor = {}
 
     episode_id = cursor.get("episode_id", DEFAULT_EPISODE_ID)
+    print(f"[Agent] Loaded episode_id={episode_id} | seg={cursor.get('segment_id')}")
 
     # LiveKit's openai plugin works directly with Together AI's OpenAI-compatible endpoint
     llm = openai.LLM(
@@ -90,7 +102,53 @@ async def entrypoint(ctx: JobContext):
 
     agent = Agent(instructions=build_host_instructions(episode_id, cursor))
     await session.start(agent=agent, room=ctx.room)
-    await session.say("Hey, jump right in—what's your question?")
+
+    async def _interrupt_session():
+        await session.interrupt()
+
+    def _log_livekit_task_failure(task):
+        if task.cancelled():
+            return
+        try:
+            task.result()
+        except Exception:
+            logger.exception("Failed to apply LiveKit playback command")
+
+    @ctx.room.on("data_received")
+    def _on_data(packet):
+        try:
+            msg = json.loads(packet.data.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            logger.warning("Ignoring invalid LiveKit data packet: %s", error)
+            return
+
+        if not isinstance(msg, dict):
+            return
+
+        if msg.get("type") == "stop_speaking":
+            task = asyncio.create_task(_interrupt_session())
+            task.add_done_callback(_log_livekit_task_failure)
+            return
+
+        if msg.get("type") != "cursor_update":
+            return
+
+        recent = msg.get("recent_dialogue", "")
+        segment_id = msg.get("segment_id", "unknown")
+        segment_summary = msg.get("segment_summary", "")
+        if not all(isinstance(value, str) for value in (recent, segment_id, segment_summary)):
+            logger.warning("Ignoring cursor update with invalid playback fields")
+            return
+
+        cursor_update = {
+            "segment_id": segment_id,
+            "segment_summary": segment_summary,
+            "recent_dialogue": recent,
+        }
+        task = asyncio.create_task(
+            agent.update_instructions(build_host_instructions(episode_id, cursor_update))
+        )
+        task.add_done_callback(_log_livekit_task_failure)
 
 
 if __name__ == "__main__":

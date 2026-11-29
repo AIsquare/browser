@@ -28,6 +28,16 @@ interface SearXNGResult {
   category?: string;
 }
 
+interface PodcastManifestSegment {
+  audio_url?: string;
+  [key: string]: unknown;
+}
+
+interface PodcastManifest {
+  segments?: PodcastManifestSegment[];
+  [key: string]: unknown;
+}
+
 // --------------------------------------------------------------------------
 // 1. SearXNG Paginated Search API
 // --------------------------------------------------------------------------
@@ -512,6 +522,30 @@ app.get('/api/pipeline/jobs/:jobId', async (req, res) => {
   }
 });
 
+app.post('/api/pipeline/jobs/:jobId/resume', async (req, res) => {
+  try {
+    const { jobId } = req.params;
+    const body = req.body || {};
+    const choice = typeof body.choice === 'string' ? body.choice : body.user_choice;
+    if (typeof choice !== 'string' || choice.trim().length === 0) {
+      return res.status(400).json({ error: 'A choice is required' });
+    }
+
+    const fastApiRes = await fetch(`${FASTAPI_URL}/jobs/${jobId}/resume`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ choice }),
+      signal: AbortSignal.timeout(10000),
+    });
+
+    const data = await fastApiRes.json();
+    return res.status(fastApiRes.status).json(data);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return res.status(503).json({ error: `Failed to resume pipeline job: ${msg}` });
+  }
+});
+
 app.get('/api/pipeline/articles/:articleId', async (req, res) => {
   try {
     const { articleId } = req.params;
@@ -546,6 +580,108 @@ app.get('/api/pipeline/health', async (req, res) => {
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     return res.json({ connected: false, error: msg, fastApiUrl: FASTAPI_URL });
+  }
+});
+
+// Podcast episode proxies (FastAPI :8000)
+app.get('/api/podcast/assets/jump_in.mp3', async (_req, res) => {
+  try {
+    const upstream = await fetch(`${FASTAPI_URL}/podcast/assets/jump_in.mp3`, {
+      signal: AbortSignal.timeout(30000),
+    });
+    if (!upstream.ok) {
+      return res.status(upstream.status).end();
+    }
+
+    res.setHeader('Content-Type', upstream.headers.get('content-type') || 'audio/mpeg');
+    const audio = Buffer.from(await upstream.arrayBuffer());
+    return res.send(audio);
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    return res.status(503).json({ error: `Failed to fetch podcast greeting: ${message}` });
+  }
+});
+
+app.get('/api/podcast/episodes/:id/manifest', async (req, res) => {
+  try {
+    const provider = String(req.query.provider || 'cartesia');
+    const url = `${FASTAPI_URL}/podcast/episodes/${encodeURIComponent(req.params.id)}/manifest?provider=${encodeURIComponent(provider)}`;
+    const upstream = await fetch(url, { signal: AbortSignal.timeout(10000) });
+    const data = await upstream.json() as PodcastManifest;
+
+    if (upstream.ok && Array.isArray(data.segments)) {
+      data.segments = data.segments.map((segment) => ({
+        ...segment,
+        audio_url: segment.audio_url?.startsWith('/podcast/')
+          ? `/api${segment.audio_url}`
+          : segment.audio_url,
+      }));
+    }
+
+    return res.status(upstream.status).json(data);
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    return res.status(503).json({ error: `Failed to fetch podcast manifest: ${message}` });
+  }
+});
+
+app.post('/api/podcast/episodes/:id/generate', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const provider = String(req.query.provider || 'cartesia');
+    const url = `${FASTAPI_URL}/podcast/episodes/${encodeURIComponent(id)}/generate?provider=${encodeURIComponent(provider)}`;
+    const upstream = await fetch(url, {
+      method: 'POST',
+      signal: AbortSignal.timeout(30 * 60 * 1000),
+    });
+    const data = await upstream.json() as PodcastManifest;
+    if (upstream.ok && Array.isArray(data.segments)) {
+      data.segments = data.segments.map((segment) => ({
+        ...segment,
+        audio_url: segment.audio_url?.startsWith('/podcast/')
+          ? `/api${segment.audio_url}`
+          : segment.audio_url,
+      }));
+    }
+    return res.status(upstream.status).json(data);
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    return res.status(503).json({ error: `Failed to generate podcast episode: ${message}` });
+  }
+});
+
+app.get('/api/podcast/episodes/:id/audio/:provider/:filename', async (req, res) => {
+  try {
+    const { id, provider, filename } = req.params;
+    const url = `${FASTAPI_URL}/podcast/episodes/${encodeURIComponent(id)}/audio/${encodeURIComponent(provider)}/${encodeURIComponent(filename)}`;
+    const upstream = await fetch(url, { signal: AbortSignal.timeout(30000) });
+    if (!upstream.ok) {
+      return res.status(upstream.status).end();
+    }
+
+    res.setHeader('Content-Type', upstream.headers.get('content-type') || 'audio/mpeg');
+    const audio = Buffer.from(await upstream.arrayBuffer());
+    return res.send(audio);
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    return res.status(503).json({ error: `Failed to fetch podcast audio: ${message}` });
+  }
+});
+
+app.post('/api/podcast/episodes/:id/livekit-token', async (req, res) => {
+  try {
+    const url = `${FASTAPI_URL}/podcast/episodes/${encodeURIComponent(req.params.id)}/livekit-token`;
+    const upstream = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req.body || {}),
+      signal: AbortSignal.timeout(15000),
+    });
+    const data = await upstream.json();
+    return res.status(upstream.status).json(data);
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    return res.status(503).json({ error: `Failed to create LiveKit token: ${message}` });
   }
 });
 
