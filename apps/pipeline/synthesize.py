@@ -78,6 +78,8 @@ CORE PRINCIPLE
 
 CURATE FIRST. COMPOSE SECOND.
 
+Follow the `# Intent` directive in the user prompt to calibrate depth, tone, and conciseness while staying strictly faithful to the source atoms.
+
 Before writing, mentally determine:
 
 1. Which atoms contain information worth preserving?
@@ -722,10 +724,12 @@ def build_user_prompt(
 ) -> str:
 
     intent = selected.get('intent', 'deep_dive')
+    from select_sources import INTENTS
+    intent_meta = INTENTS.get(intent, INTENTS['deep_dive'])
 
     lines = [
         f"# Topic\n\n{topic}\n",
-        f"# Intent\n\n{intent}\n"
+        f"# Intent: {intent_meta['label']}\n\n{intent_meta['description']}\n"
     ]
 
     # --------------------------------------------------

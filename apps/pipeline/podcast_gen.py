@@ -286,83 +286,103 @@ def generate_or_load_script(episode_dir: Path, episode_id: str, article_text: st
 # ============================================================
 # 4. Build Episode Audio + Manifest
 # ============================================================
+def generate_episode_from_text(
+    episode_id: str,
+    article_text: str,
+    provider_name: str = "cartesia",
+    n_turns: int = 12,
+) -> dict:
+    episode_dir = EPISODES_ROOT / episode_id
+    manifest_path = episode_dir / f"manifest_{provider_name}.json"
+    if manifest_path.exists():
+        return json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    audio_dir = episode_dir / f"audio_{provider_name}"
+    audio_dir.mkdir(parents=True, exist_ok=True)
+    normalized_text = article_text.strip()
+    (episode_dir / "article.txt").write_text(normalized_text, encoding="utf-8")
+
+    script = generate_or_load_script(episode_dir, episode_id, normalized_text, n_turns)
+    tts = get_tts_provider(provider_name)
+    manifest_segments = []
+    total_chars = 0
+    total_tts_ms = 0.0
+
+    try:
+        for seg in script["segments"]:
+            filename = f"{seg['segment_id']}.{tts.file_ext}"
+            out_path = audio_dir / filename
+            text = seg["dialogue_text"]
+            char_count = len(text)
+            total_chars += char_count
+
+            t0 = time.perf_counter()
+            tts.synthesize(
+                text=text,
+                speaker_id=seg["speaker_id"],
+                out_path=out_path,
+                emotion=seg.get("emotion", "neutral"),
+            )
+            gen_ms = round((time.perf_counter() - t0) * 1000, 1)
+            total_tts_ms += gen_ms
+            print(
+                f"  [{seg['segment_id']}] {seg['speaker_id']} "
+                f"({char_count} chars, {gen_ms} ms) -> {out_path.name}"
+            )
+            manifest_segments.append({
+                **seg,
+                "audio_file": f"audio_{provider_name}/{filename}",
+                "tts_provider": tts.name,
+                "tts_model": tts.model_id,
+                "voice_id": tts.voice_for(seg["speaker_id"]),
+                "char_count": char_count,
+                "gen_ms": gen_ms,
+            })
+    finally:
+        tts.close()
+
+    manifest = {
+        "episode_id": episode_id,
+        "article_version": "v1",
+        "title": script.get("title", episode_id),
+        "tts_provider": tts.name,
+        "tts_model": tts.model_id,
+        "total_segments": len(manifest_segments),
+        "total_chars": total_chars,
+        "total_tts_ms": round(total_tts_ms, 1),
+        "segments": manifest_segments,
+    }
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    return manifest
+
+
 def main():
     article_text = ARTICLE_TEXT.strip()
     if "PASTE YOUR FINAL SYNTHESIZED ARTICLE" in article_text or not article_text:
         raise SystemExit("Paste your article text into ARTICLE_TEXT first.")
-
-    episode_dir = EPISODES_ROOT / EPISODE_ID
-    audio_dir = episode_dir / f"audio_{TTS_PROVIDER}"
-    audio_dir.mkdir(parents=True, exist_ok=True)
-    (episode_dir / "article.txt").write_text(article_text, encoding="utf-8")
 
     with langfuse.start_as_current_observation(
         as_type="span",
         name="brick1-generate-episode",
         input={"episode_id": EPISODE_ID, "provider": TTS_PROVIDER, "n_turns": N_TURNS},
     ) as span:
-        script = generate_or_load_script(episode_dir, EPISODE_ID, article_text, N_TURNS)
-        tts = get_tts_provider(TTS_PROVIDER)
-
-        manifest_segments = []
-        total_chars = 0
-        total_tts_ms = 0.0
-
-        try:
-            for seg in script["segments"]:
-                filename = f"{seg['segment_id']}.{tts.file_ext}"
-                out_path = audio_dir / filename
-                text = seg["dialogue_text"]
-                chars = len(text)
-                total_chars += chars
-
-                t0 = time.perf_counter()
-                tts.synthesize(
-                    text=text,
-                    speaker_id=seg["speaker_id"],
-                    out_path=out_path,
-                    emotion=seg.get("emotion", "neutral"),
-                )
-                gen_ms = round((time.perf_counter() - t0) * 1000, 1)
-                total_tts_ms += gen_ms
-
-                print(f"  [{seg['segment_id']}] {seg['speaker_id']} ({chars} chars, {gen_ms} ms) -> {out_path.name}")
-                manifest_segments.append({
-                    **seg,
-                    "audio_file": f"audio_{TTS_PROVIDER}/{filename}",
-                    "tts_provider": tts.name,
-                    "tts_model": tts.model_id,
-                    "voice_id": tts.voice_for(seg["speaker_id"]),
-                    "char_count": chars,
-                    "gen_ms": gen_ms,
-                })
-        finally:
-            tts.close()
-
-        manifest = {
-            "episode_id": EPISODE_ID,
-            "article_version": "v1",
-            "title": script.get("title", EPISODE_ID),
-            "tts_provider": tts.name,
-            "tts_model": tts.model_id,
-            "total_segments": len(manifest_segments),
-            "total_chars": total_chars,
-            "total_tts_ms": round(total_tts_ms, 1),
-            "segments": manifest_segments,
-        }
-
-        manifest_path = episode_dir / f"manifest_{TTS_PROVIDER}.json"
-        manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        manifest = generate_episode_from_text(
+            EPISODE_ID, article_text, TTS_PROVIDER, N_TURNS
+        )
+        manifest_path = EPISODES_ROOT / EPISODE_ID / f"manifest_{TTS_PROVIDER}.json"
 
         span.update(output={
             "manifest_path": str(manifest_path),
-            "total_segments": len(manifest_segments),
-            "total_chars": total_chars,
-            "total_tts_ms": round(total_tts_ms, 1),
+            "total_segments": manifest["total_segments"],
+            "total_chars": manifest["total_chars"],
+            "total_tts_ms": manifest["total_tts_ms"],
         })
 
         print(f"\nDone! Manifest -> {manifest_path}")
-        print(f"Total chars: {total_chars:,} | Total TTS time: {total_tts_ms / 1000:.2f}s")
+        print(
+            f"Total chars: {manifest['total_chars']:,} | "
+            f"Total TTS time: {manifest['total_tts_ms'] / 1000:.2f}s"
+        )
 
     langfuse.flush()
 

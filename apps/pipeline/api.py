@@ -4,6 +4,7 @@ Pipeline API — internal service called by the Node.js frontend.
 Endpoints:
   POST /jobs             enqueue a pipeline job for a set of URLs
   GET  /jobs/{job_id}    status of a job
+  POST /jobs/{job_id}/resume resume a job paused for user input
   GET  /articles/{id}    fetch a finished article
   GET  /health           liveness check
 
@@ -22,7 +23,7 @@ load_dotenv()
 
 import redis
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field
 from rq import Queue
 from rq.exceptions import NoSuchJobError
 from rq.job import Job
@@ -59,6 +60,15 @@ class JobRequest(BaseModel):
     session_id: str | None = None
     surface: str = 'web'
     intent: str = 'deep_dive'
+
+
+class ResumeRequest(BaseModel):
+    user_choice: str = Field(
+        ...,
+        min_length=1,
+        validation_alias=AliasChoices('choice', 'user_choice'),
+    )
+
 
 class JobResponse(BaseModel):
     job_id: str
@@ -144,25 +154,9 @@ def create_job(req: JobRequest):
 def get_job(job_id: str):
     try:
         job = Job.fetch(job_id, connection=redis_conn)
-        status = job.get_status()
-        out = {
-            'job_id': job_id,
-            'status': status,
-            'progress': job.meta.get('progress', 0),
-            'stage': job.meta.get('stage'),
-            'error': None,
-            'article_id': None,
-        }
-
-        if status == 'finished':
-            result = job.result or {}
-            out['article_id'] = result.get('article_id')
-            out['trace_id'] = result.get('trace_id')
-            out['progress'] = 100
-        elif status == 'failed':
-            out['error'] = str(job.exc_info or 'unknown error')
-
-        return out
+        resumed_job_id = job.meta.get('resumed_job_id')
+        if resumed_job_id:
+            job = Job.fetch(resumed_job_id, connection=redis_conn)
     except NoSuchJobError:
         raise HTTPException(404, "job not found")
     except redis.exceptions.RedisError as e:
@@ -175,6 +169,75 @@ def get_job(job_id: str):
             'article_id': None,
             'transient_error': str(e),
         }
+
+    status = job.get_status()
+    result = job.result or {}
+    out = {
+        'job_id': job_id,
+        'status': status,
+        'progress': job.meta.get('progress', 0),
+        'stage': job.meta.get('stage'),
+        'error': None,
+        'article_id': None,
+    }
+
+    if status == 'finished' and result.get('status') in ('needs_input', 'needs_sources'):
+        out['status'] = result['status']
+        out['message'] = result.get('message')
+        out['options'] = result.get('options', [])
+        out['sources'] = result.get('sources', [])
+        out['evidence'] = result.get('evidence', [])
+        out['progress'] = 65
+    elif status == 'finished':
+        out['article_id'] = result.get('article_id')
+        out['trace_id'] = result.get('trace_id')
+        out['progress'] = 100
+    elif status == 'failed':
+        out['error'] = str(job.exc_info or 'unknown error')
+
+    return out
+
+
+@app.post("/jobs/{source_job_id}/resume", response_model=JobResponse)
+def resume_job(source_job_id: str, req: ResumeRequest):
+    try:
+        source_job = Job.fetch(source_job_id, connection=redis_conn)
+    except NoSuchJobError:
+        raise HTTPException(404, "job not found")
+    except redis.exceptions.RedisError as e:
+        raise HTTPException(503, f"failed to retrieve paused job: {e}")
+
+    resumed_job_id = source_job.meta.get('resumed_job_id')
+    if resumed_job_id:
+        return JobResponse(job_id=resumed_job_id, status='already_resumed')
+
+    result = source_job.result or {}
+    if source_job.get_status() != 'finished' or result.get('status') != 'needs_input':
+        raise HTTPException(409, "job is not paused for user input")
+    if req.user_choice not in result.get('options', []):
+        raise HTTPException(400, "user_choice must match one of the offered options")
+
+    try:
+        from pipeline import resume_topic_job
+        rq_job = job_queue.enqueue(
+            resume_topic_job,
+            source_job_id,
+            req.user_choice,
+            job_id=uuid.uuid4().hex[:16],
+            job_timeout='30m',
+            result_ttl=7 * 24 * 3600,
+            failure_ttl=7 * 24 * 3600,
+        )
+        source_job.meta['resumed_job_id'] = rq_job.id
+        source_job.save_meta()
+    except NoSuchJobError:
+        raise HTTPException(404, "job not found")
+    except redis.exceptions.RedisError as e:
+        raise HTTPException(503, f"failed to link resumed job: {e}")
+    except Exception as e:
+        raise HTTPException(500, f"failed to enqueue resume: {e}")
+
+    return JobResponse(job_id=rq_job.id, status='queued')
 
 
 @app.get("/articles/{article_id}")
