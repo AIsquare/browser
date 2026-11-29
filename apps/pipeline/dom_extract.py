@@ -591,6 +591,7 @@ def extract_blocks(root: Tag, base_url: str) -> list[dict]:
         if el.name == 'img' and parent and parent.name == 'p':
             continue
 
+        
         if parent and parent.name in ('li', 'td', 'th', 'blockquote', 'pre', 'table', 'figure'):
             continue
 
@@ -666,7 +667,7 @@ def extract_blocks(root: Tag, base_url: str) -> list[dict]:
                     'type': 'figure',
                     'images': images,
                     'caption': caption,
-                })
+                })  
 
     return blocks
 

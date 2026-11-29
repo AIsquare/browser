@@ -29,13 +29,14 @@ from rq.job import Job
 
 from db import connect, connect_signal
 from podcast_routes import router as podcast_router
-app.include_router(podcast_router)
 
 def utcnow() -> str:
     return datetime.now(timezone.utc).isoformat(timespec='seconds')
 
 
 app = FastAPI(title="Pipeline API")
+app.include_router(podcast_router)
+
 
 redis_url = os.environ.get('REDIS_URL', 'redis://localhost:6379/0')
 redis_conn = redis.from_url(
