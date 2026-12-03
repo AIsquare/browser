@@ -8,14 +8,19 @@ Run as live worker for browser/demo integration tomorrow:
   python .\podcast_agent.py dev
 """
 
+import os
+
+import certifi
+
+os.environ["SSL_CERT_FILE"] = certifi.where()
+
 import asyncio
 import json
 import logging
-import os
 from pathlib import Path
 
 from dotenv import load_dotenv
-from livekit.agents import Agent, AgentServer, AgentSession, JobContext, cli
+from livekit.agents import Agent, AgentServer, AgentSession, JobContext, JobProcess, cli
 from livekit.plugins import cartesia, openai, silero
 
 load_dotenv()
@@ -57,7 +62,17 @@ Voice style rules:
 """
 
 
-server = AgentServer(num_idle_processes=1)
+def prewarm(proc: JobProcess) -> None:
+    proc.userdata["vad"] = silero.VAD.load()
+    proc.userdata["llm"] = openai.LLM(
+        model=VOICE_MODEL,
+        base_url="https://api.together.xyz/v1",
+        api_key=os.environ["TOGETHER_API_KEY"],
+        extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+    )
+
+
+server = AgentServer(setup_fnc=prewarm, num_idle_processes=1)
 
 
 @server.rtc_session()
@@ -75,16 +90,11 @@ async def entrypoint(ctx: JobContext):
     episode_id = cursor.get("episode_id", DEFAULT_EPISODE_ID)
     print(f"[Agent] Loaded episode_id={episode_id} | seg={cursor.get('segment_id')}")
 
-    # LiveKit's openai plugin works directly with Together AI's OpenAI-compatible endpoint
-    llm = openai.LLM(
-        model=VOICE_MODEL,
-        base_url="https://api.together.xyz/v1",
-        api_key=os.environ["TOGETHER_API_KEY"],
-        extra_body={"chat_template_kwargs": {"enable_thinking": False}},
-    )
+    vad = ctx.proc.userdata["vad"]
+    llm = ctx.proc.userdata["llm"]
 
     session = AgentSession(
-        vad=silero.VAD.load(),
+        vad=vad,
         stt=cartesia.STT(model="ink-2", language="en"),
         llm=llm,
         tts=cartesia.TTS(

@@ -1,3 +1,10 @@
+import * as dns from 'node:dns/promises';
+import { request as httpRequest, type IncomingMessage } from 'node:http';
+import { request as httpsRequest } from 'node:https';
+import * as net from 'node:net';
+import DOMPurify from 'isomorphic-dompurify';
+import { Readability } from '@mozilla/readability';
+import { parseHTML } from 'linkedom';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -378,53 +385,395 @@ app.post('/api/test-searxng', async (req, res) => {
   }
 });
 
-// --------------------------------------------------------------------------
-// 3. "As-Is" Page Proxy API: Renders external pages inside sandboxed iframes
-// --------------------------------------------------------------------------
-app.get('/api/proxy-page', async (req, res) => {
-  const targetUrl = req.query.url as string;
+// --- Hardening helpers for /api/proxy-page ---
+const PROXY_CACHE_MAX = 50;
+const PROXY_CACHE_TTL_MS = 10 * 60 * 1000;
+const PROXY_MAX_BYTES = 5 * 1024 * 1024;
+const PROXY_TIMEOUT_MS = 12_000;
+const PROXY_MAX_REDIRECTS = 5;
 
-  if (!targetUrl || typeof targetUrl !== 'string') {
-    return res.status(400).send('Missing target url query parameter');
+interface CachedProxyEntry {
+  contentType: string;
+  body: Buffer | string;
+  expiresAt: number;
+}
+
+interface ResolvedPublicAddress {
+  address: string;
+  family: 4 | 6;
+}
+
+interface ProxyResponse {
+  statusCode: number;
+  headers: IncomingMessage['headers'];
+  body: Buffer;
+}
+
+const proxyCache = new Map<string, CachedProxyEntry>();
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function isPrivateIp(ip: string): boolean {
+  const clean = ip.toLowerCase().replace(/^\[|\]$/g, '').split('%')[0];
+  if (net.isIPv4(clean)) {
+    const [a, b, c] = clean.split('.').map(Number);
+    return (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 0 && (c === 0 || c === 2)) ||
+      (a === 192 && b === 168) ||
+      (a === 192 && b === 88 && c === 99) ||
+      (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) ||
+      (a === 203 && b === 0 && c === 113) ||
+      a >= 224
+    );
+  }
+
+  if (!net.isIPv6(clean)) return true;
+
+  const groups = clean.split(':');
+  const firstGroup = Number.parseInt(groups[0] || '0', 16);
+  const secondGroup = Number.parseInt(groups[1] || '0', 16);
+  return (
+    firstGroup < 0x2000 ||
+    firstGroup > 0x3fff ||
+    (firstGroup === 0x2001 && (secondGroup <= 0x01ff || secondGroup === 0x0db8)) ||
+    firstGroup === 0x2002 ||
+    firstGroup === 0x3fff
+  );
+}
+
+async function assertPublicHost(url: URL): Promise<ResolvedPublicAddress> {
+  const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (
+    !hostname ||
+    hostname === 'localhost' ||
+    hostname.endsWith('.localhost') ||
+    hostname.endsWith('.local') ||
+    hostname.endsWith('.internal')
+  ) {
+    throw new Error('Blocked private hostname');
+  }
+
+  if (url.username || url.password) {
+    throw new Error('URLs with embedded credentials are not allowed');
+  }
+
+  const port = url.port ? Number(url.port) : (url.protocol === 'https:' ? 443 : 80);
+  if ((url.protocol === 'https:' && port !== 443) || (url.protocol === 'http:' && port !== 80)) {
+    throw new Error('Blocked non-standard port');
+  }
+
+  if (net.isIP(hostname)) {
+    if (isPrivateIp(hostname)) throw new Error('Blocked private IP');
+    return { address: hostname, family: net.isIPv4(hostname) ? 4 : 6 };
+  }
+
+  const records = await dns.lookup(hostname, { all: true, verbatim: true });
+  if (!records.length || records.some((record) => isPrivateIp(record.address))) {
+    throw new Error('Blocked private or unresolvable host');
+  }
+
+  const record = records[0];
+  return { address: record.address, family: record.family as 4 | 6 };
+}
+
+function cacheGet(key: string): CachedProxyEntry | undefined {
+  const entry = proxyCache.get(key);
+  if (!entry) return undefined;
+  if (entry.expiresAt <= Date.now()) {
+    proxyCache.delete(key);
+    return undefined;
+  }
+  proxyCache.delete(key);
+  proxyCache.set(key, entry);
+  return entry;
+}
+
+function cacheSet(key: string, entry: CachedProxyEntry): void {
+  proxyCache.delete(key);
+  while (proxyCache.size >= PROXY_CACHE_MAX) {
+    const oldestKey = proxyCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    proxyCache.delete(oldestKey);
+  }
+  proxyCache.set(key, entry);
+}
+
+function requestPinnedAddress(url: URL, resolved: ResolvedPublicAddress): Promise<ProxyResponse> {
+  return new Promise((resolve, reject) => {
+    const hostname = url.hostname.replace(/^\[|\]$/g, '');
+    const requestOptions = {
+      hostname: resolved.address,
+      port: url.port ? Number(url.port) : undefined,
+      path: `${url.pathname}${url.search}`,
+      method: 'GET',
+      headers: {
+        Host: url.host,
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9',
+      },
+      agent: false as const,
+    };
+
+    let settled = false;
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    const fail = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      if (timeoutId) clearTimeout(timeoutId);
+      request.destroy();
+      reject(error);
+    };
+
+    const onResponse = (response: IncomingMessage) => {
+      const lengthHeader = response.headers['content-length'];
+      const declaredLength = typeof lengthHeader === 'string' ? Number(lengthHeader) : NaN;
+      if (Number.isFinite(declaredLength) && declaredLength > PROXY_MAX_BYTES) {
+        response.resume();
+        fail(new Error('Upstream page exceeds the 5 MB limit'));
+        return;
+      }
+
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
+      response.on('data', (chunk: Buffer | string) => {
+        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        totalBytes += buffer.length;
+        if (totalBytes > PROXY_MAX_BYTES) {
+          fail(new Error('Upstream page exceeds the 5 MB limit'));
+          return;
+        }
+        chunks.push(buffer);
+      });
+      response.on('end', () => {
+        if (settled) return;
+        settled = true;
+        if (timeoutId) clearTimeout(timeoutId);
+        resolve({
+          statusCode: response.statusCode || 502,
+          headers: response.headers,
+          body: Buffer.concat(chunks),
+        });
+      });
+      response.on('error', fail);
+    };
+
+    const request = url.protocol === 'https:'
+      ? httpsRequest({
+          ...requestOptions,
+          servername: net.isIP(hostname) ? undefined : hostname,
+        }, onResponse)
+      : httpRequest(requestOptions, onResponse);
+
+    timeoutId = setTimeout(() => fail(new Error('Upstream request timed out')), PROXY_TIMEOUT_MS);
+    request.on('error', fail);
+    request.end();
+  });
+}
+
+async function fetchPublicPage(target: URL): Promise<{ finalUrl: URL; response: ProxyResponse }> {
+  let currentUrl = target;
+  for (let redirectCount = 0; redirectCount <= PROXY_MAX_REDIRECTS; redirectCount += 1) {
+    const resolved = await assertPublicHost(currentUrl);
+    const response = await requestPinnedAddress(currentUrl, resolved);
+    const location = response.headers.location;
+    const isRedirect = [301, 302, 303, 307, 308].includes(response.statusCode);
+
+    if (!isRedirect || !location) return { finalUrl: currentUrl, response };
+    if (redirectCount === PROXY_MAX_REDIRECTS) {
+      throw new Error('Too many redirects');
+    }
+
+    currentUrl = new URL(location, currentUrl);
+    if (!['http:', 'https:'].includes(currentUrl.protocol)) {
+      throw new Error('Invalid redirect URL protocol');
+    }
+  }
+  throw new Error('Too many redirects');
+}
+
+interface ReaderEntry {
+  title: string;
+  byline: string;
+  contentHtml: string;
+  wordCount: number;
+  expiresAt: number;
+}
+
+const READER_CACHE_MAX = 100;
+const READER_CACHE_TTL_MS = 10 * 60 * 1000;
+const readerCache = new Map<string, ReaderEntry>();
+
+function readerCacheGet(key: string): ReaderEntry | undefined {
+  const entry = readerCache.get(key);
+  if (!entry) return undefined;
+  if (entry.expiresAt <= Date.now()) {
+    readerCache.delete(key);
+    return undefined;
+  }
+  readerCache.delete(key);
+  readerCache.set(key, entry);
+  return entry;
+}
+
+function readerCacheSet(key: string, entry: ReaderEntry): void {
+  readerCache.delete(key);
+  while (readerCache.size >= READER_CACHE_MAX) {
+    const oldestKey = readerCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    readerCache.delete(oldestKey);
+  }
+  readerCache.set(key, entry);
+}
+
+app.get('/api/reader', async (req, res) => {
+  const targetUrl = req.query.url;
+  if (typeof targetUrl !== 'string' || !targetUrl) {
+    return res.status(400).json({ error: 'Missing url' });
+  }
+
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(targetUrl);
+    if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
+      return res.status(400).json({ error: 'Invalid protocol' });
+    }
+    await assertPublicHost(parsedUrl);
+  } catch (error: unknown) {
+    return res.status(403).json({
+      error: error instanceof Error ? error.message : 'Blocked host',
+    });
+  }
+
+  const cached = readerCacheGet(targetUrl);
+  if (cached) {
+    res.setHeader('X-Reader-Cache', 'HIT');
+    return res.json(cached);
   }
 
   try {
-    const parsedUrl = new URL(targetUrl);
+    const { finalUrl, response } = await fetchPublicPage(parsedUrl);
+    const contentTypeHeader = response.headers['content-type'];
+    const contentType = Array.isArray(contentTypeHeader)
+      ? contentTypeHeader[0]
+      : contentTypeHeader || '';
+    if (!contentType.includes('text/html') && !contentType.includes('application/xhtml+xml')) {
+      return res.status(415).json({ error: 'Target did not return an HTML page' });
+    }
+
+    const { document } = parseHTML(response.body.toString('utf8'));
+    document.querySelectorAll('img[src]').forEach((image) => {
+      const source = image.getAttribute('src');
+      if (!source) return;
+      try {
+        image.setAttribute('src', new URL(source, finalUrl).toString());
+      } catch (error: unknown) {
+        console.warn('Skipping invalid article image URL', error);
+        image.removeAttribute('src');
+      }
+      image.removeAttribute('srcset');
+    });
+    document.querySelectorAll('a[href]').forEach((link) => {
+      const href = link.getAttribute('href');
+      if (!href) return;
+      try {
+        link.setAttribute('href', new URL(href, finalUrl).toString());
+      } catch (error: unknown) {
+        console.warn('Skipping invalid article link URL', error);
+        link.removeAttribute('href');
+      }
+    });
+
+    const article = new Readability(document).parse();
+    if (!article?.content) {
+      return res.status(422).json({ error: 'Could not extract readable article content' });
+    }
+
+    const text = (article.textContent || '').trim();
+    const entry: ReaderEntry = {
+      title: article.title || '',
+      byline: article.byline || '',
+      contentHtml: DOMPurify.sanitize(article.content, {
+        USE_PROFILES: { html: true },
+        FORBID_TAGS: ['script', 'style', 'iframe', 'form'],
+      }),
+      wordCount: text ? text.split(/\s+/).filter(Boolean).length : 0,
+      expiresAt: Date.now() + READER_CACHE_TTL_MS,
+    };
+
+    readerCacheSet(targetUrl, entry);
+    res.setHeader('X-Reader-Cache', 'MISS');
+    return res.json(entry);
+  } catch (error: unknown) {
+    return res.status(502).json({
+      error: error instanceof Error ? error.message : 'Failed to extract reader view',
+    });
+  }
+});
+
+// --------------------------------------------------------------------------
+// 3. Hardened "As-Is" Page Proxy API (SSRF Guard + 10-Min Cache + Safe Errors)
+// --------------------------------------------------------------------------
+app.get('/api/proxy-page', async (req, res) => {
+  const targetUrl = req.query.url;
+  if (typeof targetUrl !== 'string' || !targetUrl) {
+    return res.status(400).send('Missing target url query parameter');
+  }
+
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(targetUrl);
     if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
       return res.status(400).send('Invalid URL protocol');
     }
+    await assertPublicHost(parsedUrl);
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Invalid target URL';
+    return res.status(403).send(escapeHtml(message));
+  }
 
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 12000);
+  const cached = cacheGet(targetUrl);
+  if (cached) {
+    res.removeHeader('X-Frame-Options');
+    res.removeHeader('Content-Security-Policy');
+    res.setHeader('Content-Type', cached.contentType);
+    res.setHeader('X-Proxy-Cache', 'HIT');
+    return res.send(cached.body);
+  }
 
-    const response = await fetch(targetUrl, {
-      signal: controller.signal,
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'Accept-Language': 'en-US,en;q=0.9',
-      },
-    });
-    clearTimeout(timeoutId);
+  try {
+    const { finalUrl, response } = await fetchPublicPage(parsedUrl);
+    const typeHeader = response.headers['content-type'];
+    const contentType = Array.isArray(typeHeader) ? typeHeader[0] : typeHeader || 'text/html';
 
-    const contentType = response.headers.get('content-type') || 'text/html';
-
-    // If it's a PDF, proxy binary directly so PDF reader can display it
     if (contentType.includes('application/pdf')) {
+      cacheSet(targetUrl, {
+        contentType: 'application/pdf',
+        body: response.body,
+        expiresAt: Date.now() + PROXY_CACHE_TTL_MS,
+      });
       res.setHeader('Content-Type', 'application/pdf');
-      const buffer = await response.arrayBuffer();
-      return res.send(Buffer.from(buffer));
+      res.setHeader('X-Proxy-Cache', 'MISS');
+      return res.send(response.body);
     }
 
-    const html = await response.text();
-
-    // Inject <base href="..."> into <head> so all relative stylesheets, fonts, and images render "as is"
-    // Also rewrite root-relative paths (e.g., /_next/...) to absolute URLs so modern frameworks (Next.js, Vite)
-    // resolve chunks and assets directly against their target origin instead of our local server.
-    const baseUrl = `${parsedUrl.origin}${parsedUrl.pathname}`;
-    const baseTag = `<base href="${baseUrl}">`;
-    const origin = parsedUrl.origin;
-
+    const html = response.body.toString('utf8');
+    const baseUrl = `${finalUrl.origin}${finalUrl.pathname}`;
+    const baseTag = `<base href="${escapeHtml(baseUrl)}">`;
+    const origin = finalUrl.origin;
     let modifiedHtml = html;
     if (/<head[^>]*>/i.test(modifiedHtml)) {
       modifiedHtml = modifiedHtml.replace(/<head[^>]*>/i, (match) => `${match}\n  ${baseTag}`);
@@ -432,32 +781,37 @@ app.get('/api/proxy-page', async (req, res) => {
       modifiedHtml = `${baseTag}\n${modifiedHtml}`;
     }
 
-    // Rewrite root-relative URLs in src, href, action, and srcset attributes to absolute URLs
     modifiedHtml = modifiedHtml
       .replace(/(\s+(?:src|href|action)\s*=\s*["'])\/(?!\/)/gi, `$1${origin}/`)
       .replace(/(\s+srcset\s*=\s*["'])\/(?!\/)/gi, `$1${origin}/`)
-      .replace(/url\(\s*["']?\/(?!\/)([^"')]+)["']?\s*\)/gi, `url("${origin}/$1")`);
+      .replace(/url\(\s*["']?\/(?!\/)([^"')]+)["']?\s*\)/gi, `url("${origin}/$1")`)
+      .replace(/if\s*\(\s*(top|window\.top)\s*!==?\s*(self|window\.self)\s*\)/g, 'if (false)');
 
-    // Neutralize standard top-level frame-busting code (e.g. `if (top != self) top.location = self.location;`)
-    modifiedHtml = modifiedHtml.replace(/if\s*\(\s*(top|window\.top)\s*!==?\s*(self|window\.self)\s*\)/g, 'if (false)');
+    if (Buffer.byteLength(modifiedHtml, 'utf8') <= PROXY_MAX_BYTES) {
+      cacheSet(targetUrl, {
+        contentType: 'text/html; charset=utf-8',
+        body: modifiedHtml,
+        expiresAt: Date.now() + PROXY_CACHE_TTL_MS,
+      });
+    }
 
-    // Strip restrictive framing headers from proxy response
     res.removeHeader('X-Frame-Options');
     res.removeHeader('Content-Security-Policy');
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader('X-Proxy-Target', targetUrl);
-
+    res.setHeader('X-Proxy-Cache', 'MISS');
     return res.send(modifiedHtml);
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
+  } catch (error: unknown) {
+    const safeMessage = escapeHtml(error instanceof Error ? error.message : String(error));
+    const safeUrl = escapeHtml(targetUrl);
     return res.status(502).send(`
       <div style="font-family: system-ui, sans-serif; padding: 32px; max-width: 600px; margin: 40px auto; border: 1px solid #e2e8f0; border-radius: 12px; background: #fff; color: #1e293b;">
         <h2 style="font-size: 18px; margin-bottom: 8px; color: #0f172a;">Unable to load external page</h2>
-        <p style="font-size: 14px; color: #64748b; line-height: 1.5;">${message}</p>
+        <p style="font-size: 14px; color: #64748b; line-height: 1.5;">${safeMessage}</p>
         <p style="margin-top: 16px;">
-          <a href="${targetUrl}" target="_blank" rel="noopener noreferrer" style="display: inline-block; padding: 8px 16px; background: #4f46e5; color: #fff; text-decoration: none; border-radius: 8px; font-size: 13px; font-weight: 500;">
-            Open Directly in New Tab →
+          <a href="${safeUrl}" target="_blank" rel="noopener noreferrer" style="display: inline-block; padding: 8px 16px; background: #4f46e5; color: #fff; text-decoration: none; border-radius: 8px; font-size: 13px; font-weight: 500;">
+            Open Directly in New Tab &rarr;
           </a>
         </p>
       </div>

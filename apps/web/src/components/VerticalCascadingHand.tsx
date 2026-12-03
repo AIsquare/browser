@@ -27,6 +27,11 @@ interface VerticalCascadingHandProps {
   onQuickDiscard?: (card: ResearchCard) => void;
 }
 
+interface ReaderContent {
+  contentHtml: string;
+  wordCount: number;
+}
+
 export function VerticalCascadingHand({
   cards,
   onSelectCard,
@@ -37,8 +42,10 @@ export function VerticalCascadingHand({
 }: VerticalCascadingHandProps) {
   const [activeIndex, setActiveIndex] = useState<number>(0);
   const [bounceNotice, setBounceNotice] = useState<'head' | 'tail' | null>(null);
+  const [readerMap, setReaderMap] = useState<Record<string, ReaderContent | 'error'>>({});
   const containerRef = useRef<HTMLDivElement>(null);
   const wheelLockRef = useRef<boolean>(false);
+  const inFlightRef = useRef<Set<string>>(new Set());
 
   // Keep active index within bounds when cards change
   useEffect(() => {
@@ -49,6 +56,37 @@ export function VerticalCascadingHand({
 
   const activeCard = cards[activeIndex] || null;
   const remainingInTail = Math.max(0, cards.length - 1 - activeIndex);
+
+  useEffect(() => {
+    [activeIndex, activeIndex + 1, activeIndex + 2, activeIndex + 3].forEach((index) => {
+      const card = cards[index];
+      if (!card || readerMap[card.id] || inFlightRef.current.has(card.id)) return;
+
+      const url = card.rawUrl || `https://${card.domain}`;
+      inFlightRef.current.add(card.id);
+      void fetch(`/api/reader?url=${encodeURIComponent(url)}`)
+        .then((response) => {
+          if (!response.ok) {
+            throw new Error(`Reader request failed (${response.status})`);
+          }
+          return response.json() as Promise<ReaderContent>;
+        })
+        .then((data) => {
+          if (data.contentHtml) {
+            setReaderMap((previous) => ({ ...previous, [card.id]: data }));
+          } else {
+            setReaderMap((previous) => ({ ...previous, [card.id]: 'error' }));
+          }
+        })
+        .catch((error: unknown) => {
+          console.warn(`Reader extraction failed for ${card.domain}`, error);
+          setReaderMap((previous) => ({ ...previous, [card.id]: 'error' }));
+        })
+        .finally(() => {
+          inFlightRef.current.delete(card.id);
+        });
+    });
+  }, [activeIndex, cards, readerMap]);
 
   // Snap to specific card index with tactile feedback
   const snapTo = (newIndex: number) => {
@@ -213,7 +251,7 @@ export function VerticalCascadingHand({
 
       {/* Main 3D Vertical Turntable Viewport with Physical Stacked Tail */}
       <div 
-        className="relative w-full max-w-2xl flex-1 flex items-center justify-center my-1"
+        className="relative w-full max-w-4xl flex-1 flex items-center justify-center my-1"
         style={{
           perspective: 1200,
           perspectiveOrigin: '50% 48%',
@@ -228,7 +266,7 @@ export function VerticalCascadingHand({
             </p>
           </div>
         ) : (
-          <div className="relative w-full max-w-3xl h-[450px] sm:h-[480px] md:h-[510px] flex items-center justify-center">
+          <div className="relative w-full max-w-4xl h-[520px] sm:h-[560px] md:h-[600px] flex items-center justify-center">
             {cards.map((card, index) => {
               const offset = index - activeIndex;
 
@@ -238,6 +276,7 @@ export function VerticalCascadingHand({
               const isActive = offset === 0;
               const isPast = offset < 0;
               const isTail = offset > 0;
+              const readerContent = readerMap[card.id];
 
               // Smooth harmonic transform calculations
               let yOffset = 0;
@@ -334,9 +373,17 @@ export function VerticalCascadingHand({
                     </div>
                   </div>
 
-                  {/* Webpage Content Snapshot Body */}
-                  <div className="p-5 sm:p-6 flex-1 flex flex-col justify-between space-y-3 overflow-hidden">
-                    <div>
+                  {/* Webpage Content Body */}
+                  {isActive && readerContent && readerContent !== 'error' ? (
+                    <div
+                      className="reader-content flex-1 overflow-y-auto px-6 py-4 select-text"
+                      onWheel={(e) => e.stopPropagation()}
+                      onClick={(e) => e.stopPropagation()}
+                      aria-label={`Article content, ${readerContent.wordCount} words`}
+                      dangerouslySetInnerHTML={{ __html: readerContent.contentHtml }}
+                    />
+                  ) : (
+                    <div className="p-5 sm:p-6 flex-1 flex flex-col justify-between space-y-3 overflow-hidden">
                       {/* Publication & Category info */}
                       <div className="flex items-center gap-2 text-xs text-slate-500 mb-2">
                         <Globe className="w-3.5 h-3.5 text-slate-400" />
@@ -388,9 +435,10 @@ export function VerticalCascadingHand({
                         </div>
                       )}
                     </div>
+                  )}
 
                   {/* Card Footer: Metadata & Quick Actions */}
-                  <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
+                  <div className="px-5 py-3 bg-white border-t border-slate-100 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-xs text-slate-500">
                       <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-mono text-[10px]">
                         {card.category}
@@ -443,7 +491,6 @@ export function VerticalCascadingHand({
                       </div>
                     )}
                   </div>
-                </div>
               </motion.div>
               );
             })}
