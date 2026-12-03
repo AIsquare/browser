@@ -42,7 +42,7 @@ export function ReaderView({
   const [activeTab, setActiveTab] = useState<'interactive' | 'reader'>('interactive');
   const [copied, setCopied] = useState(false);
   const [iframeKey, setIframeKey] = useState(0);
-  const [renderMode, setRenderMode] = useState<'direct' | 'proxy'>('direct');
+  const [renderMode, setRenderMode] = useState<'direct' | 'proxy'>('proxy');
 
   const targetUrl = card.rawUrl || (card.domain.startsWith('http') ? card.domain : `https://${card.domain}`);
   const proxyUrl = `/api/proxy-page?url=${encodeURIComponent(targetUrl)}`;

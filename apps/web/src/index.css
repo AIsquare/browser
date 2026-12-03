@@ -1,1 +1,104 @@
 @import "tailwindcss";
+
+.reader-content {
+  min-height: 0;
+  color: #334155;
+  font-size: 0.875rem;
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+
+.reader-content h1,
+.reader-content h2,
+.reader-content h3,
+.reader-content h4 {
+  margin: 1.25rem 0 0.5rem;
+  color: #0f172a;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.reader-content h1 {
+  font-size: 1.5rem;
+}
+
+.reader-content h2 {
+  font-size: 1.25rem;
+}
+
+.reader-content h3,
+.reader-content h4 {
+  font-size: 1.05rem;
+}
+
+.reader-content p,
+.reader-content ul,
+.reader-content ol,
+.reader-content blockquote,
+.reader-content figure,
+.reader-content table {
+  margin: 0.9rem 0;
+}
+
+.reader-content ul,
+.reader-content ol {
+  padding-left: 1.5rem;
+}
+
+.reader-content ul {
+  list-style: disc;
+}
+
+.reader-content ol {
+  list-style: decimal;
+}
+
+.reader-content a {
+  color: #4f46e5;
+  text-decoration: underline;
+}
+
+.reader-content img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 0.5rem;
+}
+
+.reader-content pre {
+  overflow-x: auto;
+  padding: 1rem;
+  border-radius: 0.5rem;
+  background: #0f172a;
+  color: #f1f5f9;
+}
+
+.reader-content :not(pre) > code {
+  border-radius: 0.25rem;
+  background: #f1f5f9;
+  padding: 0.125rem 0.25rem;
+}
+
+.reader-content blockquote {
+  border-left: 3px solid #cbd5e1;
+  padding-left: 1rem;
+  color: #475569;
+}
+
+.reader-content table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+
+.reader-content th,
+.reader-content td {
+  border: 1px solid #cbd5e1;
+  padding: 0.5rem 0.75rem;
+  text-align: left;
+}
+
+.reader-content th {
+  background: #f8fafc;
+  font-weight: 600;
+}
