@@ -16,13 +16,14 @@ import json
 import os
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from urllib.parse import urlparse
 
 from dotenv import load_dotenv
 load_dotenv()
 
 import redis
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException
 from pydantic import AliasChoices, BaseModel, Field
 from rq import Queue
 from rq.exceptions import NoSuchJobError
@@ -120,13 +121,29 @@ def _record_selection_events(job_id: str, req: JobRequest) -> None:
 # ----------------------------------------------------------------------
 
 @app.post("/jobs", response_model=JobResponse)
-def create_job(req: JobRequest):
+def create_job(
+    req: JobRequest,
+    x_together_api_key: str | None = Header(default=None, alias="X-Together-API-Key"),
+    x_jev_api_key: str | None = Header(default=None, alias="X-Jev-API-Key"),
+):
+    if not x_together_api_key or not x_together_api_key.strip():
+        raise HTTPException(401, "X-Together-API-Key header is required")
+    if not x_jev_api_key or not x_jev_api_key.strip():
+        raise HTTPException(401, "X-Jev-API-Key header is required")
+
+    from credentials import delete_credentials, store_credentials
+    try:
+        cred_id = store_credentials(x_together_api_key, x_jev_api_key)
+    except Exception:
+        raise HTTPException(503, "Unable to securely store API credentials")
+
     job_id = uuid.uuid4().hex[:16]
 
     try:
         _record_selection_events(job_id, req)
-    except Exception as e:
-        raise HTTPException(500, f"failed to record selection: {e}")
+    except Exception:
+        delete_credentials(cred_id)
+        raise HTTPException(500, "failed to record selection")
 
     try:
         from pipeline import run_topic_job
@@ -138,14 +155,16 @@ def create_job(req: JobRequest):
                 'user_id': req.user_id,
                 'session_id': req.session_id,
                 'surface': req.surface,
+                'cred_id': cred_id,
             },
             job_id=job_id,
             job_timeout='30m',
             result_ttl=7 * 24 * 3600,
             failure_ttl=7 * 24 * 3600,
         )
-    except Exception as e:
-        raise HTTPException(500, f"failed to enqueue: {e}")
+    except Exception:
+        delete_credentials(cred_id)
+        raise HTTPException(500, "failed to enqueue pipeline job")
 
     return JobResponse(job_id=rq_job.id, status='queued')
 
@@ -188,6 +207,9 @@ def get_job(job_id: str):
         out['sources'] = result.get('sources', [])
         out['evidence'] = result.get('evidence', [])
         out['progress'] = 65
+    elif status == 'finished' and result.get('status') == 'failed':
+        out['status'] = 'failed'
+        out['error'] = result.get('error', 'Pipeline job failed')
     elif status == 'finished':
         out['article_id'] = result.get('article_id')
         out['trace_id'] = result.get('trace_id')
@@ -216,6 +238,21 @@ def resume_job(source_job_id: str, req: ResumeRequest):
         raise HTTPException(409, "job is not paused for user input")
     if req.user_choice not in result.get('options', []):
         raise HTTPException(400, "user_choice must match one of the offered options")
+
+    pause_state_path = Path(f"jobs/{source_job_id}/pause_state.json")
+    try:
+        with pause_state_path.open('r', encoding='utf-8') as pause_file:
+            pause_state = json.load(pause_file)
+    except (OSError, json.JSONDecodeError):
+        raise HTTPException(409, "paused job state is unavailable")
+
+    cred_id = pause_state.get('cred_id')
+    from credentials import get_credentials
+    if not get_credentials(cred_id):
+        raise HTTPException(
+            410,
+            "Session credentials expired—please re-enter your API keys.",
+        )
 
     try:
         from pipeline import resume_topic_job

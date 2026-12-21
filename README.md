@@ -45,10 +45,14 @@ simulated article.
 - Node 20+
 - Postgres (Neon), configured with `DATABASE_URL` and `DATABASE_URL_SIGNAL`
 - Redis (Upstash), configured with `REDIS_URL`
+- Fernet key for short-lived encrypted BYOK credentials, configured with `EPHEMERAL_CRED_KEY`
 - Together API key, configured with `TOGETHER_API_KEY`
 - TypeSafe API key, configured with `TYPESAFE_API_KEY`
 
 Copy `apps/pipeline/.env.example` to `apps/pipeline/.env` and fill in the values.
+Generate `EPHEMERAL_CRED_KEY` with
+`python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`
+and keep it secret. BYOK keys are encrypted in Redis with a 30-minute TTL.
 
 ## Architecture
 

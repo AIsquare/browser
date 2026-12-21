@@ -204,8 +204,8 @@ def build_user_prompt(topic: str, intent: str, manifests: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def call_llm(system: str, user: str) -> str:
-    client = Together(timeout=600.0, max_retries=3)
+def call_llm(system: str, user: str, together_api_key: str | None = None) -> str:
+    client = Together(api_key=together_api_key, timeout=600.0, max_retries=3)
     response = client.chat.completions.create(
         model=MODEL,
         messages=[
@@ -315,7 +315,8 @@ def print_plan(plan: dict, manifests: list[dict]) -> None:
 def run(run_dir: Path | str,
         topic: str,
         intent: str,
-        verbose: bool = True) -> dict:
+        verbose: bool = True,
+        together_api_key: str | None = None) -> dict:
     """Programmatic entry point. Returns the parsed plan."""
     run_dir = Path(run_dir)
     manifests = load_manifests(run_dir)
@@ -329,7 +330,7 @@ def run(run_dir: Path | str,
     system = build_system_prompt()
     user = build_user_prompt(topic, intent, manifests)
 
-    raw = call_llm(system, user)
+    raw = call_llm(system, user, together_api_key=together_api_key)
     plan = extract_json(raw)
     plan['intent'] = intent
 

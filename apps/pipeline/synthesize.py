@@ -40,7 +40,6 @@ MODEL = os.environ.get('TOGETHER_MODEL', 'zai-org/GLM-5.3-Flash')
 TEMPERATURE  = float(os.environ.get('SYNTH_TEMPERATURE', '0.2'))
 TOPIC_OVERRIDE = os.environ.get('SYNTH_TOPIC')
 DRY_RUN      = os.environ.get('SYNTH_DRY_RUN', '0') == '1'
-DRAFT_PATH   = 'draft.md'
 
 # Universal narrative template. Order matters — this is the article order.
 BUCKET_ORDER = [
@@ -847,11 +846,11 @@ Do not output image references as ordinary prose.
 # LLM
 # ----------------------------------------------------------------------
 
-def call_llm(system, user):
+def call_llm(system, user, together_api_key: str | None = None):
     if DRY_RUN:
         return None
 
-    client = Together(timeout=1200.0, max_retries=5)
+    client = Together(api_key=together_api_key, timeout=1200.0, max_retries=5)
 
     response = client.chat.completions.create(
         model=MODEL,
@@ -907,7 +906,8 @@ def run(topic: str | None = None,
         doc_ids: list[str] | None = None,
         run_id: str | None = None,
         run_dir: Path | str | None = None,
-        verbose: bool = True) -> dict | None:
+        verbose: bool = True,
+        together_api_key: str | None = None) -> dict | None:
     """Synthesize one article from the run's selected atoms."""
     if run_dir is None:
         raise ValueError("run_dir is required")
@@ -950,7 +950,11 @@ def run(topic: str | None = None,
             print()
             print(f"calling {MODEL} ...")
 
-        response = call_llm(SYSTEM_PROMPT, user_prompt)
+        response = call_llm(
+            SYSTEM_PROMPT,
+            user_prompt,
+            together_api_key=together_api_key,
+        )
         if response is None:
             raise RuntimeError("call_llm returned None (did DRY_RUN leak?)")
 
@@ -966,7 +970,7 @@ def run(topic: str | None = None,
 
         if not isinstance(content, str) or not content.strip():
             finish_reason = choice.finish_reason if choice else 'no choices returned'
-            Path('debug_last_response.json').write_text(
+            (run_dir / 'debug_last_response.json').write_text(
                 json.dumps(response.model_dump(), indent=2, default=str),
                 encoding='utf-8',
                 errors='replace',
@@ -1033,7 +1037,8 @@ def run(topic: str | None = None,
     finally:
         conn.close()
 
-    with open(DRAFT_PATH, 'w', encoding='utf-8', errors='replace') as f:
+    draft_path = run_dir / 'draft.md'
+    with open(draft_path, 'w', encoding='utf-8', errors='replace') as f:
         f.write(markdown)
 
     in_cost  = usage['prompt_tokens']     * 0.15 / 1e6
@@ -1046,7 +1051,7 @@ def run(topic: str | None = None,
         print(f"output tokens     : {usage['completion_tokens']}")
         print(f"input tokens      : {usage['prompt_tokens']}")
         print(f"estimated cost    : ${cost:.4f}")
-        print(f"wrote             : {DRAFT_PATH}")
+        print(f"wrote             : {draft_path}")
         print(f"saved article_id  : {article_id}")
         print(f"saved trace_id    : {trace_id}")
 

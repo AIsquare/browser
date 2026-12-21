@@ -33,11 +33,13 @@ const IDLE_DISCONNECT_MS = 2 * 60 * 1000; // 2 minutes
 interface PodcastPlayerProps {
   episodeId: string;
   provider?: "cartesia" | "elevenlabs";
+  allowLiveQA?: boolean;
 }
 
 export const PodcastPlayer: React.FC<PodcastPlayerProps> = ({
   episodeId,
   provider = "cartesia",
+  allowLiveQA = true,
 }) => {
   const [manifest, setManifest] = useState<Manifest | null>(null);
   const [mode, setMode] = useState<PlayerMode>("IDLE");
@@ -398,12 +400,14 @@ export const PodcastPlayer: React.FC<PodcastPlayerProps> = ({
               >
                 Pause
               </button>
-              <button
-                onClick={handlePauseAndAsk}
-                className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
-              >
-                Pause &amp; Ask Live
-              </button>
+              {allowLiveQA && (
+                <button
+                  onClick={handlePauseAndAsk}
+                  className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
+                >
+                  Pause &amp; Ask Live
+                </button>
+              )}
             </>
           )}
 

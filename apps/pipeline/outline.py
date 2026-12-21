@@ -230,7 +230,7 @@ def store(conn, results, doc_ids=None):
     return counts
 
 
-def run(run_id=None, doc_ids=None, batch_size=None, verbose=True):
+def run(run_id=None, doc_ids=None, batch_size=None, verbose=True, jev_api_key=None):
     bs = batch_size if batch_size else BATCH
     conn = connect()
 
@@ -266,7 +266,7 @@ def run(run_id=None, doc_ids=None, batch_size=None, verbose=True):
             'counts': {},
         }
 
-    client = TypeSafeClient()
+    client = TypeSafeClient(api_key=jev_api_key)
     results = {}
     for i in range(0, len(headings), bs):
         chunk = headings[i:i + bs]

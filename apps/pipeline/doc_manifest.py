@@ -362,7 +362,8 @@ def short_url(url: str, width: int = 40) -> str:
 def run(run_dir: Path | str,
         topic: str,
         subtopics: list[str] | None = None,
-        verbose: bool = True) -> list[dict]:
+        verbose: bool = True,
+        jev_api_key: str | None = None) -> list[dict]:
     """Programmatic entry point. Returns the list of manifest rows."""
     run_dir = Path(run_dir)
     subtopics = subtopics or []
@@ -371,7 +372,7 @@ def run(run_dir: Path | str,
     if verbose:
         print(f"manifest: topic={topic!r} docs={len(docs)}")
 
-    client = TypeSafeClient()
+    client = TypeSafeClient(api_key=jev_api_key)
     rows = []
 
     for i, d in enumerate(docs, 1):

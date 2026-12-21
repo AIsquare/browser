@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback } from 'react';
+import { useState, useMemo, useCallback, useEffect } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { INITIAL_RESEARCH_CARDS } from './data/researchData';
 import { ResearchCard, DeckMode } from './types';
@@ -9,8 +9,39 @@ import { ReaderView } from './components/ReaderView';
 import { LeftSidebar } from './components/LeftSidebar';
 import { FloatingTray } from './components/FloatingTray';
 import { feedbackFeedback } from './utils/haptics';
+import { LandingPage } from './components/LandingPage';
+import { BYOKModal, type ByokCredentials } from './components/BYOKModal';
+import { PodcastPlayer } from './components/podcastPlayer';
 
 export default function App() {
+  const initialParams = new URLSearchParams(window.location.search);
+  const initialDemo = initialParams.get('demo');
+  const [view, setView] = useState<'landing' | 'app'>(initialDemo ? 'app' : 'landing');
+  const [activeDemoId, setActiveDemoId] = useState<string | null>(initialDemo);
+  const [showByokModal, setShowByokModal] = useState(false);
+  const [byokCredentials, setByokCredentials] = useState<ByokCredentials>({
+    togetherApiKey: '',
+    jevApiKey: '',
+  });
+
+  const handleOpenDemo = useCallback((sampleId: string) => {
+    const url = new URL(window.location.href);
+    url.searchParams.set('demo', sampleId);
+    window.history.pushState({}, '', url);
+    setActiveDemoId(sampleId);
+    setView('app');
+  }, []);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      const demoId = new URLSearchParams(window.location.search).get('demo');
+      setActiveDemoId(demoId);
+      setView(demoId ? 'app' : 'landing');
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
   const [cards, setCards] = useState<ResearchCard[]>(INITIAL_RESEARCH_CARDS);
   const [keptCards, setKeptCards] = useState<ResearchCard[]>([]);
   const [discardedCards, setDiscardedCards] = useState<ResearchCard[]>([]);
@@ -253,6 +284,55 @@ export default function App() {
     ? filteredCards.findIndex((c) => c.id === selectedCard.id)
     : -1;
 
+  if (view === 'landing') {
+    return (
+      <>
+        <LandingPage
+          demoVideoUrl={undefined}
+          onOpenDemo={handleOpenDemo}
+          onStartWithKey={() => {
+            setActiveDemoId(null);
+            setView('app');
+            setShowByokModal(true);
+          }}
+        />
+        <BYOKModal
+          isOpen={showByokModal}
+          initialValues={byokCredentials}
+          onSave={setByokCredentials}
+          onClear={() => setByokCredentials({ togetherApiKey: '', jevApiKey: '' })}
+          onClose={() => setShowByokModal(false)}
+        />
+      </>
+    );
+  }
+
+  if (activeDemoId) {
+    return (
+      <div className="min-h-screen bg-neutral-950 px-4 py-6 text-neutral-100 sm:px-6">
+        <div className="mx-auto max-w-4xl">
+          <div className="mb-5 flex items-center justify-between">
+            <button
+              type="button"
+              onClick={() => {
+                const url = new URL(window.location.href);
+                url.searchParams.delete('demo');
+                window.history.pushState({}, '', url);
+                setActiveDemoId(null);
+                setView('landing');
+              }}
+              className="text-sm text-neutral-400 hover:text-white"
+            >
+              ← Back
+            </button>
+            <span className="text-xs text-neutral-500">Pre-generated demo</span>
+          </div>
+          <PodcastPlayer episodeId={activeDemoId} allowLiveQA={false} />
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-col lg:flex-row w-screen h-screen overflow-hidden bg-white font-sans text-slate-800 antialiased">
       {/* Left Pane: Chat Search, Settings, and Compact Metrics */}
@@ -372,6 +452,7 @@ export default function App() {
           keptCards={keptCards}
           discardedCards={discardedCards}
           mode={mode}
+          initialCredentials={byokCredentials}
           onRestoreCard={handleRestoreCard}
           onSelectKeptCard={(card) => {
             setSelectedCard(card);

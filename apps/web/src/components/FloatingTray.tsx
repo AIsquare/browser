@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { ResearchCard, DeckMode } from '../types';
 import { PipelineModal } from './PipelineModal';
+import type { ByokCredentials } from './BYOKModal';
 
 interface FloatingTrayProps {
   keptCards: ResearchCard[];
@@ -19,6 +20,7 @@ interface FloatingTrayProps {
   onRestoreCard: (card: ResearchCard, from: 'kept' | 'discarded') => void;
   onSelectKeptCard: (card: ResearchCard) => void;
   searchQuery?: string;
+  initialCredentials?: ByokCredentials;
 }
 
 export function FloatingTray({
@@ -27,7 +29,8 @@ export function FloatingTray({
   mode,
   onRestoreCard,
   onSelectKeptCard,
-  searchQuery
+  searchQuery,
+  initialCredentials,
 }: FloatingTrayProps) {
   const [showKeptModal, setShowKeptModal] = useState(false);
   const [showTrashModal, setShowTrashModal] = useState(false);
@@ -315,6 +318,7 @@ export function FloatingTray({
           onClose={() => setShowPipelineModal(false)}
           cards={keptCards}
           searchQuery={searchQuery}
+          initialCredentials={initialCredentials}
         />
       )}
     </>

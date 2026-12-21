@@ -7,14 +7,19 @@ load_dotenv()
 SKIP_EVAL_SECTIONS = {"sources", "references", "further reading", "bibliography"}
 
 
-def evaluate_article(article_md: str, manifests: list[dict], atoms_by_source: dict) -> dict:
+def evaluate_article(
+    article_md: str,
+    manifests: list[dict],
+    atoms_by_source: dict,
+    jev_api_key: str | None = None,
+) -> dict:
     if not isinstance(article_md, str) or not article_md.strip():
         return {
             "evaluation_status": "failed",
             "issues": [{"severity": "critical", "dimension": "format", "detail": "Draft text is empty."}]
         }
 
-    client = TypeSafeClient()
+    client = TypeSafeClient(api_key=jev_api_key)
     issues = []
     evaluation_status = "complete"
 

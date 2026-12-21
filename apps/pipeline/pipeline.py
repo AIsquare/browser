@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 from collections import Counter
 from datetime import datetime, timezone
@@ -42,7 +43,8 @@ def run_topic_job(urls: list[str],
                   user_id: str = 'anonymous',
                   session_id: str | None = None,
                   surface: str = 'api',
-                  intent: str = 'deep_dive') -> dict:
+                  intent: str = 'deep_dive',
+                  cred_id: str | None = None) -> dict:
     from rq import get_current_job
     rq_job = get_current_job()
     job_id = rq_job.id if rq_job else 'standalone'
@@ -52,8 +54,21 @@ def run_topic_job(urls: list[str],
     extracted_dir = job_dir / 'extracted'
     blocks_dir = job_dir / 'blocks'
     job_dir.mkdir(parents=True, exist_ok=True)
+    paused = False
 
     try:
+        from credentials import get_credentials
+        credentials = get_credentials(cred_id) if cred_id else None
+        if cred_id and credentials is None:
+            raise RuntimeError("Session credentials expired—please re-enter your API keys.")
+        if credentials is None:
+            credentials = {
+                "together_api_key": os.getenv("TOGETHER_API_KEY"),
+                "jev_api_key": os.getenv("TYPESAFE_API_KEY"),
+            }
+        together_api_key = credentials.get("together_api_key")
+        jev_api_key = credentials.get("jev_api_key")
+
         _set_progress('crawl', 5)
         from dom_extract import run_sync as crawl
         crawl_result = crawl(
@@ -79,7 +94,12 @@ def run_topic_job(urls: list[str],
 
         _set_progress('manifest', 55)
         from doc_manifest import run as manifest
-        manifest(run_dir=job_dir, topic=search_query or 'the topic', verbose=False)
+        manifest(
+            run_dir=job_dir,
+            topic=search_query or 'the topic',
+            verbose=False,
+            jev_api_key=jev_api_key,
+        )
 
         # --- STAGE 1 EVAL (Temporary Mock for Testing) ---
         # NOTE: In production, your stage1_eval script runs here and updates manifests.json.
@@ -122,8 +142,10 @@ def run_topic_job(urls: list[str],
                     "search_query": search_query,
                     "run_id": run_id,
                     "intent": intent,
+                    "cred_id": cred_id,
                 }, f)
 
+            paused = True
             return {
                 "status": "needs_input",
                 "message": gatekeeper['message'],
@@ -136,10 +158,22 @@ def run_topic_job(urls: list[str],
             "  [pipeline] GATEKEEPER APPROVED. "
             f"Axes: {gatekeeper.get('detected_axes', [])}"
         )
-        return _execute_synthesis(job_dir, search_query, run_id, intent)
+        return _execute_synthesis(
+            job_dir,
+            search_query,
+            run_id,
+            intent,
+            together_api_key=together_api_key,
+            jev_api_key=jev_api_key,
+        )
     finally:
-        if not (job_dir / 'pause_state.json').exists():
-            shutil.rmtree(job_dir, ignore_errors=True)
+        if not paused:
+            try:
+                if cred_id:
+                    from credentials import delete_credentials
+                    delete_credentials(cred_id)
+            finally:
+                shutil.rmtree(job_dir, ignore_errors=True)
 
 
 def resume_topic_job(source_job_id: str, user_choice: str) -> dict:
@@ -151,6 +185,7 @@ def resume_topic_job(source_job_id: str, user_choice: str) -> dict:
 
     search_query = state.get("search_query")
     run_id = state["run_id"]
+    cred_id = state.get("cred_id")
 
     print(
         f"  [pipeline] RESUMING job {source_job_id} "
@@ -171,15 +206,36 @@ def resume_topic_job(source_job_id: str, user_choice: str) -> dict:
     print(f"  [pipeline] Mapped '{user_choice}' -> '{mapped_intent}'")
 
     try:
-        return _execute_synthesis(job_dir, search_query, run_id, mapped_intent)
+        from credentials import get_credentials
+        credentials = get_credentials(cred_id)
+        if credentials is None:
+            return {
+                "status": "failed",
+                "error": "Session credentials expired—please re-enter your API keys.",
+            }
+        return _execute_synthesis(
+            job_dir,
+            search_query,
+            run_id,
+            mapped_intent,
+            together_api_key=credentials["together_api_key"],
+            jev_api_key=credentials["jev_api_key"],
+        )
     finally:
-        shutil.rmtree(job_dir, ignore_errors=True)
+        try:
+            if cred_id:
+                from credentials import delete_credentials
+                delete_credentials(cred_id)
+        finally:
+            shutil.rmtree(job_dir, ignore_errors=True)
 
 
 def _execute_synthesis(job_dir: Path,
                        search_query: str | None,
                        run_id: str,
-                       intent: str) -> dict:
+                       intent: str,
+                       together_api_key: str | None = None,
+                       jev_api_key: str | None = None) -> dict:
     blocks_dir = job_dir / 'blocks'
     doc_ids = sorted(p.stem for p in blocks_dir.glob('*.json'))
     if not doc_ids:
@@ -187,7 +243,12 @@ def _execute_synthesis(job_dir: Path,
 
     _set_progress('outline', 70)
     from outline import run as outline
-    outline(run_id=run_id, doc_ids=doc_ids, verbose=False)
+    outline(
+        run_id=run_id,
+        doc_ids=doc_ids,
+        verbose=False,
+        jev_api_key=jev_api_key,
+    )
 
     _set_progress('select_sources', 75)
     from select_sources import run as select
@@ -196,6 +257,7 @@ def _execute_synthesis(job_dir: Path,
         topic=search_query or 'the topic',
         intent=intent,
         verbose=False,
+        together_api_key=together_api_key,
     )
 
     _set_progress('select_atoms', 80)
@@ -210,6 +272,7 @@ def _execute_synthesis(job_dir: Path,
         run_id=run_id,
         run_dir=job_dir,
         verbose=False,
+        together_api_key=together_api_key,
     )
 
     if not result or result.get('chars', 0) == 0:
@@ -238,7 +301,12 @@ def _execute_synthesis(job_dir: Path,
         return counts["critical"], counts["major"], counts["minor"]
 
     print("  [pipeline] Evaluating Draft 1...")
-    eval_1 = evaluate_article(result.get('markdown', ''), manifests, atoms_by_source)
+    eval_1 = evaluate_article(
+        result.get('markdown', ''),
+        manifests,
+        atoms_by_source,
+        jev_api_key=jev_api_key,
+    )
 
     if eval_1["evaluation_status"] != "complete":
         print("  [pipeline] Draft 1 evaluation failed (JEV timeout). Flagging for review.")
@@ -255,10 +323,20 @@ def _execute_synthesis(job_dir: Path,
             for issue in draft_1_issues:
                 print(f"    - [{issue['severity'].upper()}] {issue['detail']}")
 
-            draft_2 = fix_article(result['markdown'], draft_1_issues, atoms_by_source)
+            draft_2 = fix_article(
+                result['markdown'],
+                draft_1_issues,
+                atoms_by_source,
+                together_api_key=together_api_key,
+            )
 
             print("  [pipeline] Evaluating Draft 2...")
-            eval_2 = evaluate_article(draft_2, manifests, atoms_by_source)
+            eval_2 = evaluate_article(
+                draft_2,
+                manifests,
+                atoms_by_source,
+                jev_api_key=jev_api_key,
+            )
 
             if eval_2["evaluation_status"] != "complete":
                 print("  [pipeline] Draft 2 evaluation failed. Preferring Draft 1.")

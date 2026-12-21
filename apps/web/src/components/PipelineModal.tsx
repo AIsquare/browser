@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { ResearchCard } from '../types';
 import { PodcastPlayer } from './podcastPlayer';
+import { BYOKModal, type ByokCredentials } from './BYOKModal';
 
 interface PipelineModalProps {
   key?: string;
@@ -23,6 +24,7 @@ interface PipelineModalProps {
   onClose: () => void;
   cards: ResearchCard[];
   searchQuery?: string;
+  initialCredentials?: ByokCredentials;
 }
 
 interface PipelineJobStatus {
@@ -62,7 +64,13 @@ interface ArticleData {
   created_at: string;
 }
 
-export function PipelineModal({ isOpen, onClose, cards, searchQuery }: PipelineModalProps) {
+export function PipelineModal({
+  isOpen,
+  onClose,
+  cards,
+  searchQuery,
+  initialCredentials,
+}: PipelineModalProps) {
   const [jobId, setJobId] = useState<string | null>(null);
   const [jobStatus, setJobStatus] = useState<PipelineJobStatus | null>(null);
   const [article, setArticle] = useState<ArticleData | null>(null);
@@ -72,6 +80,10 @@ export function PipelineModal({ isOpen, onClose, cards, searchQuery }: PipelineM
   const [viewMode, setViewMode] = useState<'formatted' | 'source'>('formatted');
   const [fontSize, setFontSize] = useState<'sm' | 'base' | 'lg'>('base');
   const [showDownloadMenu, setShowDownloadMenu] = useState(false);
+  const [byokCredentials, setByokCredentials] = useState<ByokCredentials>(
+    initialCredentials || { togetherApiKey: '', jevApiKey: '' }
+  );
+  const [isBYOKOpen, setIsBYOKOpen] = useState(false);
 
   const pollIntervalRef = useRef<number | null>(null);
   const pollFailureCountRef = useRef(0);
@@ -84,6 +96,11 @@ export function PipelineModal({ isOpen, onClose, cards, searchQuery }: PipelineM
   }, []);
 
   const handleStartSynthesis = async () => {
+    if (!byokCredentials.togetherApiKey || !byokCredentials.jevApiKey) {
+      setIsBYOKOpen(true);
+      return;
+    }
+
     const urls = cards
       .map((c) => c.rawUrl || (c.domain ? `https://${c.domain}` : ''))
       .filter((u) => u.startsWith('http://') || u.startsWith('https://'));
@@ -101,7 +118,11 @@ export function PipelineModal({ isOpen, onClose, cards, searchQuery }: PipelineM
     try {
       const res = await fetch('/api/pipeline/jobs', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Together-API-Key': byokCredentials.togetherApiKey,
+          'X-Jev-API-Key': byokCredentials.jevApiKey,
+        },
         body: JSON.stringify({
           urls,
           search_query: searchQuery || 'Research Synthesis Dossier',
@@ -305,9 +326,17 @@ export function PipelineModal({ isOpen, onClose, cards, searchQuery }: PipelineM
   if (!isOpen) return null;
 
   return (
-    <AnimatePresence>
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-slate-900/60 backdrop-blur-xs">
-        <motion.div
+    <>
+      <BYOKModal
+        isOpen={isBYOKOpen}
+        initialValues={byokCredentials}
+        onSave={setByokCredentials}
+        onClear={() => setByokCredentials({ togetherApiKey: '', jevApiKey: '' })}
+        onClose={() => setIsBYOKOpen(false)}
+      />
+      <AnimatePresence>
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-slate-900/60 backdrop-blur-xs">
+          <motion.div
           initial={{ opacity: 0, scale: 0.97, y: 12 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.97, y: 12 }}
@@ -404,6 +433,17 @@ export function PipelineModal({ isOpen, onClose, cards, searchQuery }: PipelineM
 
                   {/* Actions & Multi-Format Download Menu */}
                   <div className="flex items-center gap-2">
+                    {!article && !jobId && (
+                      <button
+                        type="button"
+                        onClick={() => setIsBYOKOpen(true)}
+                        className="px-4 py-2 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-xs font-semibold text-slate-700 transition-colors"
+                      >
+                        {byokCredentials.togetherApiKey && byokCredentials.jevApiKey
+                          ? 'API keys set'
+                          : 'Connect API keys'}
+                      </button>
+                    )}
                     <button
                       onClick={handleCopy}
                       className="px-3 py-1.5 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg text-slate-700 font-medium flex items-center gap-1.5 transition-colors shadow-2xs"
@@ -728,8 +768,9 @@ export function PipelineModal({ isOpen, onClose, cards, searchQuery }: PipelineM
               )}
             </div>
           </div>
-        </motion.div>
-      </div>
-    </AnimatePresence>
+          </motion.div>
+        </div>
+      </AnimatePresence>
+    </>
   );
 }

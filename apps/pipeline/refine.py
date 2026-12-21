@@ -7,7 +7,12 @@ load_dotenv()
 MODEL = os.environ.get("TOGETHER_MODEL", "zai-org/GLM-5.3-Flash")
 
 
-def fix_article(article_md: str, issues: list[dict], atoms_by_source: dict) -> str:
+def fix_article(
+    article_md: str,
+    issues: list[dict],
+    atoms_by_source: dict,
+    together_api_key: str | None = None,
+) -> str:
     if not issues:
         return article_md
 
@@ -44,7 +49,7 @@ def fix_article(article_md: str, issues: list[dict], atoms_by_source: dict) -> s
     After correction, return the COMPLETE, corrected article.
     """
     
-    client = Together(timeout=600.0, max_retries=3)
+    client = Together(api_key=together_api_key, timeout=600.0, max_retries=3)
     response = client.chat.completions.create(
         model=MODEL,
         messages=[{"role": "user", "content": prompt}],

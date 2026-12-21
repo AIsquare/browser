@@ -832,9 +832,17 @@ app.post('/api/pipeline/jobs', async (req, res) => {
       return res.status(400).json({ error: 'At least one URL is required in "urls"' });
     }
 
+    const forwardHeaders: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    const togetherKey = req.header('x-together-api-key');
+    const jevKey = req.header('x-jev-api-key');
+    if (togetherKey) forwardHeaders['X-Together-API-Key'] = togetherKey;
+    if (jevKey) forwardHeaders['X-Jev-API-Key'] = jevKey;
+
     const fastApiRes = await fetch(`${FASTAPI_URL}/jobs`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: forwardHeaders,
       body: JSON.stringify({ urls, search_query, user_id, session_id, surface }),
       signal: AbortSignal.timeout(10000),
     });
