@@ -10,7 +10,7 @@ import { LeftSidebar } from './components/LeftSidebar';
 import { FloatingTray } from './components/FloatingTray';
 import { feedbackFeedback } from './utils/haptics';
 import { LandingPage } from './components/LandingPage';
-import { BYOKModal, type ByokCredentials } from './components/BYOKModal';
+import { BYOKModal, type BYOKKeyValues } from './components/BYOKModal';
 import { PodcastPlayer } from './components/podcastPlayer';
 
 export default function App() {
@@ -19,7 +19,7 @@ export default function App() {
   const [view, setView] = useState<'landing' | 'app'>(initialDemo ? 'app' : 'landing');
   const [activeDemoId, setActiveDemoId] = useState<string | null>(initialDemo);
   const [showByokModal, setShowByokModal] = useState(false);
-  const [byokCredentials, setByokCredentials] = useState<ByokCredentials>({
+  const [byokCredentials, setByokCredentials] = useState<BYOKKeyValues>({
     togetherApiKey: '',
     jevApiKey: '',
   });

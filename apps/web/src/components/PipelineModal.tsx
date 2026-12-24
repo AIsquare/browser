@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { ResearchCard } from '../types';
 import { PodcastPlayer } from './podcastPlayer';
-import { BYOKModal, type ByokCredentials } from './BYOKModal';
+import { BYOKModal, type BYOKKeyValues } from './BYOKModal';
 
 interface PipelineModalProps {
   key?: string;
@@ -24,7 +24,7 @@ interface PipelineModalProps {
   onClose: () => void;
   cards: ResearchCard[];
   searchQuery?: string;
-  initialCredentials?: ByokCredentials;
+  initialCredentials?: BYOKKeyValues;
 }
 
 interface PipelineJobStatus {
@@ -80,7 +80,7 @@ export function PipelineModal({
   const [viewMode, setViewMode] = useState<'formatted' | 'source'>('formatted');
   const [fontSize, setFontSize] = useState<'sm' | 'base' | 'lg'>('base');
   const [showDownloadMenu, setShowDownloadMenu] = useState(false);
-  const [byokCredentials, setByokCredentials] = useState<ByokCredentials>(
+  const [byokCredentials, setByokCredentials] = useState<BYOKKeyValues>(
     initialCredentials || { togetherApiKey: '', jevApiKey: '' }
   );
   const [isBYOKOpen, setIsBYOKOpen] = useState(false);
