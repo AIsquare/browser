@@ -2,6 +2,7 @@
 Pipeline API — internal service called by the Node.js frontend.
 
 Endpoints:
+  POST /triage          classify and cluster browser tab metadata
   POST /jobs             enqueue a pipeline job for a set of URLs
   GET  /jobs/{job_id}    status of a job
   POST /jobs/{job_id}/resume resume a job paused for user input
@@ -31,6 +32,7 @@ from rq.job import Job
 
 from db import connect, connect_signal
 from podcast_routes import router as podcast_router
+from triage import TriageTab, triage_tabs
 
 def utcnow() -> str:
     return datetime.now(timezone.utc).isoformat(timespec='seconds')
@@ -76,6 +78,10 @@ class JobResponse(BaseModel):
     status: str
 
 
+class TriageRequest(BaseModel):
+    tabs: list[TriageTab] = Field(default_factory=list)
+
+
 
 
 # ----------------------------------------------------------------------
@@ -119,6 +125,17 @@ def _record_selection_events(job_id: str, req: JobRequest) -> None:
 # ----------------------------------------------------------------------
 # Endpoints
 # ----------------------------------------------------------------------
+
+@app.post("/triage")
+def triage(req: TriageRequest):
+    try:
+        return triage_tabs(req.tabs)
+    except RuntimeError as error:
+        status_code = 503 if "TOGETHER_API_KEY" in str(error) else 502
+        raise HTTPException(status_code, str(error)) from error
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+
 
 @app.post("/jobs", response_model=JobResponse)
 def create_job(

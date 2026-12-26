@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "Research Deck",
+  "version": "0.1.0",
+  "description": "Review and organize sources from your open tabs.",
+  "permissions": ["sidePanel", "tabs", "storage"],
+  "optional_permissions": ["scripting", "bookmarks"],
+  "host_permissions": ["http://localhost:3000/*"],
+  "optional_host_permissions": ["https://*/*", "http://*/*"],
+  "action": {
+    "default_title": "Open Research Deck"
+  },
+  "side_panel": {
+    "default_path": "index.html"
+  },
+  "background": {
+    "service_worker": "src/background.ts",
+    "type": "module"
+  }
+}

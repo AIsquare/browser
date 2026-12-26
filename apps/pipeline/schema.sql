@@ -299,6 +299,26 @@ CREATE INDEX IF NOT EXISTS idx_embeddings_target ON embeddings(target_type, targ
 -- SECTION 5 — Synthesis (topic clustering, outline, selection, article)
 -- =====================================================================
 
+-- PostgreSQL usage telemetry. The declaration is also accepted by the SQLite
+-- schema test harness; PostgreSQL supplies JSONB and TIMESTAMPTZ semantics.
+CREATE TABLE IF NOT EXISTS usage_events (
+  event_id TEXT PRIMARY KEY,
+  job_id TEXT,
+  stage TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  model TEXT NOT NULL,
+  input_tokens INTEGER DEFAULT 0,
+  output_tokens INTEGER DEFAULT 0,
+  tts_chars INTEGER DEFAULT 0,
+  audio_duration_sec DOUBLE PRECISION DEFAULT 0,
+  retry_count INTEGER DEFAULT 0,
+  duration_ms INTEGER DEFAULT 0,
+  cache_hit BOOLEAN DEFAULT FALSE,
+  status TEXT NOT NULL,
+  metadata_json JSONB,
+  created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS topics (
   topic_id      TEXT PRIMARY KEY,
   config_id     TEXT REFERENCES corpus_config(config_id),

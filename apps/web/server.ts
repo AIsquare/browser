@@ -18,7 +18,44 @@ const appRoot = path.basename(serverDirectory) === 'dist'
 const app = express();
 const PORT = 3000;
 
-app.use(express.json());
+app.use(express.json({ limit: '10mb' }));
+
+app.use('/api/extension', (req, res, next) => {
+  const origin = req.header('origin');
+  if (origin) {
+    let allowedOrigin = false;
+    let parsedOrigin: URL | undefined;
+    try {
+      parsedOrigin = new URL(origin);
+      allowedOrigin = /^chrome-extension:\/\/[a-p]{32}$/.test(origin);
+      if (
+        !allowedOrigin &&
+        process.env.NODE_ENV !== 'production' &&
+        parsedOrigin.origin === origin &&
+        parsedOrigin.protocol === 'http:' &&
+        parsedOrigin.hostname === 'localhost'
+      ) {
+        allowedOrigin = true;
+      }
+    } catch {
+      allowedOrigin = false;
+    }
+
+    if (!allowedOrigin) {
+      return res.status(403).json({ error: 'Extension origin is not allowed' });
+    }
+    res.vary('Origin');
+    res.setHeader('Access-Control-Allow-Origin', origin);
+  }
+
+  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Max-Age', '600');
+  if (req.method === 'OPTIONS') {
+    return res.status(204).end();
+  }
+  return next();
+});
 
 // SearXNG Search URL configurable via environment variable
 const SEARXNG_URL = process.env.SEARXNG_URL || 'http://localhost:8080/search';
@@ -823,6 +860,45 @@ app.get('/api/proxy-page', async (req, res) => {
 // 3. Pipeline Ingestion & Synthesis Proxy (FastAPI :8000)
 // --------------------------------------------------------------------------
 const FASTAPI_URL = process.env.PIPELINE_API_URL || 'http://127.0.0.1:8000';
+
+app.post('/api/extension/triage', async (req, res) => {
+  const tabs = req.body?.tabs;
+  if (!Array.isArray(tabs)) {
+    return res.status(400).json({ error: 'A tabs array is required' });
+  }
+
+  try {
+    const fastApiRes = await fetch(`${FASTAPI_URL}/triage`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+      },
+      body: JSON.stringify({ tabs }),
+      signal: AbortSignal.timeout(300000),
+    });
+    const responseText = await fastApiRes.text();
+    let data: unknown;
+    try {
+      data = responseText ? JSON.parse(responseText) : {};
+    } catch {
+      data = { error: `Pipeline API returned a non-JSON response (${fastApiRes.status})` };
+    }
+    return res.status(fastApiRes.status).json(data);
+  } catch (error: unknown) {
+    const timedOut =
+      error instanceof Error &&
+      (error.name === 'TimeoutError' || error.name === 'AbortError');
+    const message = error instanceof Error ? error.message : String(error);
+    return res.status(timedOut ? 504 : 503).json({
+      error: timedOut
+        ? 'Browser tab triage timed out while waiting for the research backend'
+        : 'Research backend is unavailable for browser tab triage',
+      detail: message,
+      hint: 'Start the FastAPI pipeline service and retry. Your local tab inventory was not changed.',
+    });
+  }
+});
 
 app.post('/api/pipeline/jobs', async (req, res) => {
   try {
